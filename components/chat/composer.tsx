@@ -1,6 +1,12 @@
 "use client";
 
-import { useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+	useEffect,
+	useRef,
+	useState,
+	type FormEvent,
+	type KeyboardEvent,
+} from "react";
 import { X } from "lucide-react";
 
 import {
@@ -24,8 +30,10 @@ export interface ComposerProps {
  * when false, Cmd/Ctrl+Enter sends.
  *
  * The shipped store has no dismiss action and no queued signal, so the
- * banner dismiss is local state keyed by conversation+code (a new error
- * re-shows it) — no store changes invented here.
+ * banner dismiss is local state keyed by conversation+code. The key is
+ * reset whenever the user sends again and whenever the store's
+ * streamError transitions to null, so every NEW error occurrence (even an
+ * identical conversation+code) re-shows the banner — no store changes.
  */
 export function Composer({ conversationId }: ComposerProps) {
 	const sendMessage = useChatStore((s) => s.sendMessage);
@@ -43,6 +51,17 @@ export function Composer({ conversationId }: ComposerProps) {
 			? `${conversationId}:${streamError.code}`
 			: null;
 	const showError = errorKey !== null && dismissedKey !== errorKey;
+
+	// A cleared error ends the dismissal: the next occurrence (even with
+	// the same conversation+code key) must show again.
+	const prevStreamErrorRef = useRef(streamError);
+	useEffect(() => {
+		const prev = prevStreamErrorRef.current;
+		prevStreamErrorRef.current = streamError;
+		if (prev !== null && streamError === null) {
+			setDismissedKey(null);
+		}
+	}, [streamError]);
 	const errorMessage =
 		streamError?.code === "rate_limited"
 			? "Free model quota reached — wait a moment or switch model."
@@ -52,6 +71,8 @@ export function Composer({ conversationId }: ComposerProps) {
 		const trimmed = text.trim();
 		if (!trimmed || isStreaming) return;
 		setText("");
+		// Sending again starts a fresh error cycle: undismiss any banner.
+		setDismissedKey(null);
 		void sendMessage(conversationId, trimmed);
 	};
 

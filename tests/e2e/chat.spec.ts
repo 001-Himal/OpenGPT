@@ -411,6 +411,13 @@ test("429 rate_limited: alert banner shows, composer stays usable, Stop gone", a
 	await expect(input).toBeEnabled();
 	await input.fill("another try");
 	await expect(input).toHaveValue("another try");
+
+	// Dismiss hides the banner; sending again (still rate_limited) must
+	// re-show it — identical errors are not permanently dismissed.
+	await alert.getByRole("button", { name: "Dismiss" }).click();
+	await expect(alert).toBeHidden();
+	await input.press("Enter");
+	await expect(alert).toBeVisible();
 });
 
 test("edit user message: Save re-sends with edited text", async ({ page }) => {

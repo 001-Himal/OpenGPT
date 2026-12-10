@@ -1,0 +1,151 @@
+"use client";
+
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { Menu, SquarePen } from "lucide-react";
+
+import { useViewportMode } from "@/hooks/use-viewport-mode";
+import { usePwaStandalone } from "@/hooks/use-pwa-standalone";
+import { useAuthStore } from "@/stores/auth-store";
+import { useChatStore } from "@/stores/chat-store";
+import { useSettingsStore } from "@/stores/settings-store";
+import { Button } from "@/components/ui/button";
+import { MobileDrawer } from "@/components/mobile/mobile-drawer";
+import { DesktopSidebar } from "./desktop-sidebar";
+
+const SIDEBAR_COLLAPSED_KEY = "himal-sidebar-collapsed";
+
+export interface AppShellProps {
+	children: ReactNode;
+	activeConversationId?: string;
+	/** Task 9 model selector mounts here (header left on desktop, topbar on mobile). */
+	modelSlot?: ReactNode;
+}
+
+/**
+ * Responsive shell (Task 7 brief): ChatGPT-Web-like static sidebar ≥1024,
+ * ChatGPT-app-like topbar + drawer <1024. On mount with a user present,
+ * loads conversations + settings (cache-first stores from Task 6).
+ */
+export function AppShell({
+	children,
+	activeConversationId,
+	modelSlot,
+}: AppShellProps) {
+	const router = useRouter();
+	const mode = useViewportMode();
+	const standalone = usePwaStandalone();
+	const userId = useAuthStore((s) => s.user?.id);
+	const loadConversations = useChatStore((s) => s.loadConversations);
+	const loadSettings = useSettingsStore((s) => s.load);
+
+	const [collapsed, setCollapsed] = useState(false);
+	const [drawerOpen, setDrawerOpen] = useState(false);
+
+	useEffect(() => {
+		try {
+			setCollapsed(
+				window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1",
+			);
+		} catch {
+			// storage unavailable — keep expanded
+		}
+	}, []);
+
+	const toggleCollapsed = useCallback(() => {
+		setCollapsed((prev) => {
+			const next = !prev;
+			try {
+				window.localStorage.setItem(
+					SIDEBAR_COLLAPSED_KEY,
+					next ? "1" : "0",
+				);
+			} catch {
+				// storage unavailable — state still toggles
+			}
+			return next;
+		});
+	}, []);
+
+	const isDesktop = mode === "desktop";
+
+	useEffect(() => {
+		if (isDesktop) setDrawerOpen(false);
+	}, [isDesktop]);
+
+	useEffect(() => {
+		if (!userId) return;
+		void loadConversations();
+		void loadSettings(userId);
+	}, [userId, loadConversations, loadSettings]);
+
+	return (
+		<div
+			data-testid="app-shell"
+			data-pwa-standalone={standalone ? "true" : undefined}
+			className="flex h-dvh w-full overflow-hidden bg-background text-foreground"
+		>
+			{isDesktop ? (
+				<DesktopSidebar
+					collapsed={collapsed}
+					onToggleCollapse={toggleCollapsed}
+					activeConversationId={activeConversationId}
+				/>
+			) : null}
+
+			<div className="flex min-w-0 flex-1 flex-col">
+				{isDesktop ? (
+					<header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
+						<div className="flex min-w-0 items-center gap-2">
+							{modelSlot ?? null}
+						</div>
+						<div aria-hidden="true" />
+					</header>
+				) : (
+					<header
+						className="flex shrink-0 items-center gap-1 border-b border-border px-2"
+						style={{ paddingTop: "env(safe-area-inset-top)" }}
+					>
+						<Button
+							type="button"
+							variant="ghost"
+							size="icon"
+							aria-label="Open menu"
+							onClick={() => setDrawerOpen(true)}
+						>
+							<Menu />
+						</Button>
+						<div className="flex min-w-0 flex-1 items-center justify-center px-1">
+							{modelSlot ?? (
+								<span className="truncate text-base font-semibold">
+									HIMAL AI
+								</span>
+							)}
+						</div>
+						<Button
+							type="button"
+							variant="ghost"
+							size="icon"
+							aria-label="New chat"
+							onClick={() => router.push("/")}
+						>
+							<SquarePen />
+						</Button>
+					</header>
+				)}
+
+				<div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+					{children}
+				</div>
+			</div>
+
+			{!isDesktop ? (
+				<MobileDrawer
+					open={drawerOpen}
+					onOpenChange={setDrawerOpen}
+					activeConversationId={activeConversationId}
+				/>
+			) : null}
+		</div>
+	);
+}

@@ -7,11 +7,10 @@ const precacheEntries = (
 ).__SW_MANIFEST;
 
 const serwist = new Serwist({
-  precacheEntries: [
-    ...precacheEntries,
-    { url: "/", revision: "himal-ai-shell" },
-    { url: "/manifest.webmanifest", revision: "himal-ai-shell" },
-  ],
+  // Single source of truth: the plugin-injected manifest already
+  // contains `/` and `/manifest.webmanifest` (declared once in
+  // `next.config.ts` with a content-hash revision). Add nothing here.
+  precacheEntries,
   skipWaiting: true,
   clientsClaim: true,
   navigationPreload: true,

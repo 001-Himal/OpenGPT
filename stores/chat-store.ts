@@ -1,0 +1,515 @@
+import { create } from "zustand";
+
+import { db } from "../lib/database/db";
+import {
+	cacheConversation,
+	cacheMessage,
+	enqueueOutbox,
+	getCachedConversation,
+	listCachedConversations,
+	listCachedMessages,
+} from "../lib/database/index";
+import { syncNow } from "../lib/sync/client";
+import type { Conversation, Message } from "../types/index";
+
+/**
+ * Cache-first chat store (Task 6 brief, R5/R6/R7).
+ *
+ * - Loads paint from the Dexie cache first, then `syncNow()` (R7: never a
+ *   standalone flush) and re-read the cache into state.
+ * - `sendMessage` appends an optimistic user row (client uuid, version 0)
+ *   to state + Dexie WITHOUT an outbox entry, then POSTs /api/chat with
+ *   `clientMessageId` = that uuid (R5: the route is the sole persister and
+ *   reuses the id, so the pulled server row replaces the optimistic one
+ *   with no duplicate). SSE `text-delta`s accumulate into `streaming`;
+ *   `error` events stash `streamError` for the Task 8 banner. On stream
+ *   end (incl. abort) it syncs and reloads from cache.
+ * - Pre-stream fetch failure (offline) enqueues the user row (canonical
+ *   Task 2 outbox shape, R6: entity "messages", entry.baseVersion 0) and
+ *   attempts `syncNow()`; the message stays cached + queued.
+ * - `regenerate` re-sends the preceding user turn with its EXISTING id
+ *   (R5 idempotent reuse: no duplicate user row, fresh assistant row).
+ *   `editUserMessage` appends a new user row (`editedFromId` set) and
+ *   sends with the new id; the old branch remains (P1 acceptable).
+ * - A user-initiated `stopStreaming()` with partial text that no pulled
+ *   assistant row covers keeps the partial as a local assistant row
+ *   (fresh uuid, enqueued so it syncs; a racing server copy can later
+ *   duplicate it — accepted P1 edge, see task-6 report).
+ *
+ * No provider SDKs are imported — plain fetch only.
+ */
+
+export interface ChatStreamingState {
+	conversationId: string;
+	userMessageId: string;
+	text: string;
+}
+
+export interface StreamErrorState {
+	conversationId: string;
+	code: string;
+}
+
+export interface SendMessageOptions {
+	/** Reuse an existing user row id (regenerate); skips the optimistic append. */
+	existingUserMessageId?: string;
+}
+
+export interface ChatStoreState {
+	conversations: Conversation[];
+	messagesById: Record<string, Message[]>;
+	streaming: ChatStreamingState | null;
+	streamError: StreamErrorState | null;
+	loadConversations: () => Promise<void>;
+	loadMessages: (conversationId: string) => Promise<void>;
+	sendMessage: (
+		conversationId: string,
+		text: string,
+		opts?: SendMessageOptions,
+	) => Promise<void>;
+	stopStreaming: () => void;
+	regenerate: (assistantMessageId: string) => Promise<void>;
+	editUserMessage: (messageId: string, newText: string) => Promise<void>;
+	setConversationModel: (
+		conversationId: string,
+		providerId: string,
+		modelId: string,
+	) => Promise<void>;
+}
+
+// Module-level (not state) refs for the in-flight request, per brief.
+let activeController: AbortController | null = null;
+let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+let userInitiatedStop = false;
+
+function uuid(): string {
+	return globalThis.crypto.randomUUID();
+}
+
+function sortMessages(rows: Message[]): Message[] {
+	return [...rows].sort((a, b) => a.createdAt - b.createdAt);
+}
+
+/** Simple text extraction for regenerate (mirrors the chat route helper). */
+function blocksToPlainText(message: Message): string {
+	const parts: string[] = [];
+	for (const block of message.blocks ?? []) {
+		if (block.type === "text") parts.push(block.text);
+		else if (block.type === "markdown") parts.push(block.markdown);
+		else if (block.type === "code") parts.push(block.code);
+	}
+	return parts.join("\n");
+}
+
+interface PerformSendArgs {
+	conversationId: string;
+	text: string;
+	clientMessageId: string;
+	/** Create + append the optimistic user row (plain sendMessage). */
+	appendUserMessage: boolean;
+	/** The user row is not server-persisted yet; enqueue it on pre-stream failure. */
+	enqueueOnFailure: boolean;
+}
+
+export const useChatStore = create<ChatStoreState>()((set, get) => {
+	async function refreshMessages(conversationId: string): Promise<Message[]> {
+		const rows = await listCachedMessages(conversationId);
+		set((s) => ({
+			messagesById: { ...s.messagesById, [conversationId]: rows },
+		}));
+		return rows;
+	}
+
+	async function findMessage(messageId: string): Promise<Message | undefined> {
+		for (const list of Object.values(get().messagesById)) {
+			const hit = list.find((m) => m.id === messageId);
+			if (hit) return hit;
+		}
+		return db.messages.get(messageId);
+	}
+
+	async function performSend(args: PerformSendArgs): Promise<void> {
+		const { conversationId, text, clientMessageId } = args;
+		let conversation =
+			get().conversations.find((c) => c.id === conversationId) ??
+			(await getCachedConversation(conversationId));
+		if (!conversation) {
+			set({ streamError: { conversationId, code: "not_found" } });
+			return;
+		}
+		if (!get().conversations.some((c) => c.id === conversationId)) {
+			set((s) => ({ conversations: [...s.conversations, conversation!] }));
+		}
+		conversation = conversation!;
+
+		const preAssistantIds = new Set(
+			(get().messagesById[conversationId] ?? [])
+				.filter((m) => m.role === "assistant")
+				.map((m) => m.id),
+		);
+
+		let userCreatedAt = Date.now();
+		if (args.appendUserMessage) {
+			const now = Date.now();
+			userCreatedAt = now;
+			const userRow: Message = {
+				id: clientMessageId,
+				userId: conversation.userId,
+				conversationId,
+				role: "user",
+				blocks: [{ type: "text", text }],
+				modelUsed: null,
+				usage: null,
+				editedFromId: null,
+				attachments: null,
+				version: 0,
+				createdAt: now,
+				updatedAt: now,
+				deletedAt: null,
+			};
+			await cacheMessage(userRow);
+			set((s) => {
+				const existing = s.messagesById[conversationId] ?? [];
+				if (existing.some((m) => m.id === userRow.id)) return s;
+				return {
+					messagesById: {
+						...s.messagesById,
+						[conversationId]: sortMessages([...existing, userRow]),
+					},
+				};
+			});
+		} else {
+			const existingUser = await findMessage(clientMessageId);
+			if (existingUser) userCreatedAt = existingUser.createdAt;
+		}
+
+		const enqueueUserRow = async (): Promise<void> => {
+			if (!args.enqueueOnFailure) return;
+			const row = await db.messages.get(clientMessageId);
+			if (!row) return;
+			await enqueueOutbox({
+				entity: "messages",
+				entityId: row.id,
+				op: "upsert",
+				payload: row,
+				baseVersion: 0,
+			});
+		};
+
+		const controller = new AbortController();
+		activeController = controller;
+		userInitiatedStop = false;
+		let accumulated = "";
+		let doneAssistantId: string | undefined;
+		set({
+			streaming: { conversationId, userMessageId: clientMessageId, text: "" },
+			streamError: null,
+		});
+
+		let res: Response;
+		try {
+			res = await fetch("/api/chat", {
+				method: "POST",
+				credentials: "same-origin",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					conversationId,
+					providerId: conversation.providerId,
+					modelId: conversation.modelId,
+					message: text,
+					clientMessageId,
+				}),
+				signal: controller.signal,
+			});
+		} catch {
+			// Pre-stream failure (offline network, or abort before the first
+			// byte): the user row stays cached and queued for a later sync.
+			set({ streaming: null });
+			if (activeController === controller) activeController = null;
+			await enqueueUserRow();
+			await syncNow();
+			return;
+		}
+
+		if (!res.ok) {
+			let code = `http_${res.status}`;
+			try {
+				const data: unknown = await res.json();
+				if (
+					typeof data === "object" &&
+					data !== null &&
+					"error" in data &&
+					typeof (data as { error: unknown }).error === "string"
+				) {
+					code = (data as { error: string }).error;
+				}
+			} catch {
+				// keep http_<status>
+			}
+			set({
+				streaming: null,
+				streamError: { conversationId, code },
+			});
+			if (activeController === controller) activeController = null;
+			await enqueueUserRow();
+			await syncNow();
+			return;
+		}
+
+		const handleEventBlock = (block: string): void => {
+			const dataLines = block
+				.split("\n")
+				.filter((line) => line.startsWith("data:"))
+				.map((line) => line.slice(5).trim());
+			if (dataLines.length === 0) return;
+			const raw = dataLines.join("\n");
+			if (raw === "[DONE]") return;
+			let event: {
+				type?: string;
+				text?: string;
+				code?: string;
+				userMessageId?: string;
+				assistantMessageId?: string;
+			};
+			try {
+				event = JSON.parse(raw) as typeof event;
+			} catch {
+				return;
+			}
+			switch (event.type) {
+				case "text-delta":
+					accumulated += event.text ?? "";
+					set((s) =>
+						s.streaming && s.streaming.conversationId === conversationId
+							? { streaming: { ...s.streaming, text: accumulated } }
+							: s,
+					);
+					break;
+				case "error":
+					set({
+						streamError: {
+							conversationId,
+							code: event.code ?? "provider_error",
+						},
+					});
+					break;
+				case "done":
+					doneAssistantId = event.assistantMessageId;
+					break;
+				default:
+					break;
+			}
+		};
+
+		if (res.body) {
+			const reader = res.body.getReader();
+			activeReader = reader;
+			const decoder = new TextDecoder();
+			let buffer = "";
+			try {
+				for (;;) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					buffer += decoder.decode(value, { stream: true });
+					buffer = buffer.replace(/\r\n/g, "\n");
+					let cut = buffer.indexOf("\n\n");
+					while (cut >= 0) {
+						handleEventBlock(buffer.slice(0, cut));
+						buffer = buffer.slice(cut + 2);
+						cut = buffer.indexOf("\n\n");
+					}
+				}
+				buffer += decoder.decode();
+				if (buffer.trim()) handleEventBlock(buffer);
+			} catch {
+				if (!controller.signal.aborted) {
+					set({ streamError: { conversationId, code: "network_error" } });
+				}
+			} finally {
+				if (activeReader === reader) activeReader = null;
+				try {
+					reader.releaseLock();
+				} catch {
+					// already released / cancelled
+				}
+			}
+		}
+
+		const wasUserStop = userInitiatedStop;
+		userInitiatedStop = false;
+		set({ streaming: null });
+		if (activeController === controller) activeController = null;
+
+		await syncNow();
+		const reloaded = await refreshMessages(conversationId);
+		const pulledAssistant = reloaded.some(
+			(m) =>
+				m.role === "assistant" &&
+				(doneAssistantId
+					? m.id === doneAssistantId
+					: !preAssistantIds.has(m.id)),
+		);
+
+		if (accumulated.length > 0 && wasUserStop && !pulledAssistant) {
+			const now = Math.max(Date.now(), userCreatedAt + 1);
+			const partial: Message = {
+				id: uuid(),
+				userId: conversation.userId,
+				conversationId,
+				role: "assistant",
+				blocks: [{ type: "text", text: accumulated }],
+				modelUsed: {
+					providerId: conversation.providerId,
+					modelId: conversation.modelId,
+				},
+				usage: null,
+				editedFromId: null,
+				attachments: null,
+				version: 0,
+				createdAt: now,
+				updatedAt: now,
+				deletedAt: null,
+			};
+			await cacheMessage(partial);
+			await refreshMessages(conversationId);
+			await enqueueOutbox({
+				entity: "messages",
+				entityId: partial.id,
+				op: "upsert",
+				payload: partial,
+				baseVersion: 0,
+			});
+			await syncNow();
+			await refreshMessages(conversationId);
+		}
+	}
+
+	return {
+		conversations: [],
+		messagesById: {},
+		streaming: null,
+		streamError: null,
+
+		loadConversations: async () => {
+			set({ conversations: await listCachedConversations() });
+			await syncNow();
+			set({ conversations: await listCachedConversations() });
+		},
+
+		loadMessages: async (conversationId: string) => {
+			await refreshMessages(conversationId);
+			await syncNow();
+			await refreshMessages(conversationId);
+		},
+
+		sendMessage: async (conversationId, text, opts) => {
+			const existingId = opts?.existingUserMessageId;
+			await performSend({
+				conversationId,
+				text,
+				clientMessageId: existingId ?? uuid(),
+				appendUserMessage: !existingId,
+				enqueueOnFailure: !existingId,
+			});
+		},
+
+		stopStreaming: () => {
+			userInitiatedStop = true;
+			activeController?.abort();
+			void activeReader?.cancel().catch(() => undefined);
+		},
+
+		regenerate: async (assistantMessageId: string) => {
+			const assistant = await findMessage(assistantMessageId);
+			if (!assistant) return;
+			const conversationId = assistant.conversationId;
+			let list = get().messagesById[conversationId];
+			if (!list || list.length === 0) {
+				list = await listCachedMessages(conversationId);
+			}
+			const idx = list.findIndex((m) => m.id === assistant.id);
+			const before =
+				idx >= 0
+					? list.slice(0, idx)
+					: list.filter((m) => m.createdAt <= assistant.createdAt);
+			const preceding = [...before].reverse().find((m) => m.role === "user");
+			if (!preceding) return;
+			await performSend({
+				conversationId,
+				text: blocksToPlainText(preceding),
+				clientMessageId: preceding.id,
+				appendUserMessage: false,
+				enqueueOnFailure: false,
+			});
+		},
+
+		editUserMessage: async (messageId: string, newText: string) => {
+			const old = await findMessage(messageId);
+			if (!old) return;
+			const now = Date.now();
+			const row: Message = {
+				id: uuid(),
+				userId: old.userId,
+				conversationId: old.conversationId,
+				role: "user",
+				blocks: [{ type: "text", text: newText }],
+				modelUsed: null,
+				usage: null,
+				editedFromId: old.id,
+				attachments: null,
+				version: 0,
+				createdAt: now,
+				updatedAt: now,
+				deletedAt: null,
+			};
+			await cacheMessage(row);
+			set((s) => {
+				const existing = s.messagesById[row.conversationId] ?? [];
+				if (existing.some((m) => m.id === row.id)) return s;
+				return {
+					messagesById: {
+						...s.messagesById,
+						[row.conversationId]: sortMessages([...existing, row]),
+					},
+				};
+			});
+			await performSend({
+				conversationId: row.conversationId,
+				text: newText,
+				clientMessageId: row.id,
+				appendUserMessage: false,
+				enqueueOnFailure: true,
+			});
+		},
+
+		setConversationModel: async (conversationId, providerId, modelId) => {
+			const prev =
+				get().conversations.find((c) => c.id === conversationId) ??
+				(await getCachedConversation(conversationId));
+			if (!prev) return;
+			const updated: Conversation = {
+				...prev,
+				providerId,
+				modelId,
+				updatedAt: Date.now(),
+			};
+			await cacheConversation(updated);
+			set((s) => ({
+				conversations: s.conversations.some((c) => c.id === conversationId)
+					? s.conversations.map((c) =>
+							c.id === conversationId ? updated : c,
+						)
+					: [...s.conversations, updated],
+			}));
+			await enqueueOutbox({
+				entity: "conversations",
+				entityId: conversationId,
+				op: "upsert",
+				payload: updated,
+				baseVersion: prev.version,
+			});
+			await syncNow();
+			set({ conversations: await listCachedConversations() });
+		},
+	};
+});

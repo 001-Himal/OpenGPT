@@ -194,7 +194,10 @@ export function createOpenAICompatibleAdapter(
 				return;
 			}
 
-			yield { type: "done", modelId: req.modelId };
+			// R5: userMessageId is filled in by the chat route (adapters do
+			// not know the persisted row id); the route replaces this empty
+			// placeholder and adds assistantMessageId when it persists.
+			yield { type: "done", modelId: req.modelId, userMessageId: "" };
 		},
 	};
 }

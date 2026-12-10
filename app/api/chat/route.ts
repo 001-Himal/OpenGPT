@@ -33,6 +33,12 @@ export const runtime = "nodejs";
  * text delta with a retryable-ish code, and exactly once. There is never a
  * paid fallback in Phase 1. The `done` event then carries
  * `fallbackFrom=<original modelId>`.
+ *
+ * R5 (Task 6): a client-supplied `clientMessageId` is reused as the user
+ * row id (existing row in this conversation+user is reused, not
+ * re-inserted — regenerate stays idempotent), the assistant row is
+ * persisted BEFORE the held-back `done` event is emitted, and that event
+ * carries `userMessageId` (+ `assistantMessageId` when persisted).
  */
 
 // Cached app DB (created lazily; `next build` must stay green with no env).
@@ -107,8 +113,14 @@ export async function POST(req: Request): Promise<Response> {
 	}
 	const parsed = ChatRequestBodySchema.safeParse(bodyUnknown);
 	if (!parsed.success) return invalidRequest();
-	const { conversationId, providerId, modelId, message, allowFallback } =
-		parsed.data;
+	const {
+		conversationId,
+		providerId,
+		modelId,
+		message,
+		allowFallback,
+		clientMessageId,
+	} = parsed.data;
 
 	let adapter: ProviderAdapter;
 	try {
@@ -133,23 +145,47 @@ export async function POST(req: Request): Promise<Response> {
 		return Response.json({ error: "not_found" }, { status: 404 });
 	}
 
-	// Insert the USER row first — before any provider call.
-	const now = Date.now();
-	await db.insert(messages).values({
-		id: randomUUID(),
-		userId: user.id,
-		conversationId,
-		role: "user",
-		blocks: [{ type: "text", text: message }],
-		modelUsed: null,
-		usage: null,
-		editedFromId: null,
-		attachments: null,
-		version: 1,
-		createdAt: now,
-		updatedAt: now,
-		deletedAt: null,
-	});
+	// Insert the USER row first — before any provider call. R5 (Task 6):
+	// when the client supplied `clientMessageId` and a row with that id
+	// already exists in this conversation+user (e.g. regenerate re-sends
+	// the same user turn), REUSE it — skip the insert; the context load
+	// below reads the existing row's text either way. Otherwise insert
+	// with that id so the client's optimistic cache row IS the server row.
+	const userMessageId = clientMessageId ?? randomUUID();
+	let reuseExistingUser = false;
+	if (clientMessageId) {
+		const existingUser = await db
+			.select({ id: messages.id })
+			.from(messages)
+			.where(
+				and(
+					eq(messages.id, clientMessageId),
+					eq(messages.conversationId, conversationId),
+					eq(messages.userId, user.id),
+					isNull(messages.deletedAt),
+				),
+			)
+			.limit(1);
+		reuseExistingUser = existingUser.length > 0;
+	}
+	if (!reuseExistingUser) {
+		const now = Date.now();
+		await db.insert(messages).values({
+			id: userMessageId,
+			userId: user.id,
+			conversationId,
+			role: "user",
+			blocks: [{ type: "text", text: message }],
+			modelUsed: null,
+			usage: null,
+			editedFromId: null,
+			attachments: null,
+			version: 1,
+			createdAt: now,
+			updatedAt: now,
+			deletedAt: null,
+		});
+	}
 
 	// Context: latest ≤50 messages (incl. just-inserted), ordered asc.
 	const recentDesc = await db
@@ -183,6 +219,10 @@ export async function POST(req: Request): Promise<Response> {
 	let fallbackUsed = false;
 	let accumulated = "";
 	let latestUsage: StreamUsage | undefined;
+	// R5: the adapter's `done` is held back until the assistant row is
+	// persisted (in `finally`) so the emitted event can carry the real
+	// `userMessageId`/`assistantMessageId` instead of adapter placeholders.
+	let pendingDone: Extract<StreamEvent, { type: "done" }> | undefined;
 
 	const stream = new ReadableStream<Uint8Array>({
 		async start(controller) {
@@ -235,11 +275,7 @@ export async function POST(req: Request): Promise<Response> {
 									break;
 								case "done":
 									if (event.usage) latestUsage = event.usage;
-									emit(
-										fallbackFrom
-											? { ...event, fallbackFrom }
-											: event,
-									);
+									pendingDone = event;
 									break;
 								case "error":
 									emit(event);
@@ -286,9 +322,12 @@ export async function POST(req: Request): Promise<Response> {
 				// Persist after the stream loop ends but before closing, so a
 				// normal completion / partial / aborted generation is stored.
 				// Pre-delta errors (incl. 429) leave accumulated empty → no row.
+				let assistantMessageId: string | undefined;
 				if (accumulated.length > 0) {
 					try {
+						assistantMessageId = randomUUID();
 						await persistAssistantMessage(db, {
+							id: assistantMessageId,
 							userId: user.id,
 							conversationId,
 							modelId: activeModelId,
@@ -298,11 +337,20 @@ export async function POST(req: Request): Promise<Response> {
 							stopped: req.signal.aborted,
 						});
 					} catch (error) {
+						assistantMessageId = undefined;
 						console.error(
 							"chat route: failed to persist assistant message",
 							error,
 						);
 					}
+				}
+				if (pendingDone) {
+					emit({
+						...pendingDone,
+						...(fallbackFrom ? { fallbackFrom } : {}),
+						userMessageId,
+						...(assistantMessageId ? { assistantMessageId } : {}),
+					});
 				}
 				try {
 					controller.close();

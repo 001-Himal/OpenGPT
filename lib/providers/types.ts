@@ -69,6 +69,10 @@ export type StreamEvent =
 			usage?: StreamUsage;
 			modelId: string;
 			fallbackFrom?: string;
+			/** R5 (Task 6): id of the persisted user row for this turn. */
+			userMessageId: string;
+			/** R5 (Task 6): set when the assistant row was persisted. */
+			assistantMessageId?: string;
 	  };
 
 export interface ProviderAdapter {
@@ -89,6 +93,8 @@ export const ChatRequestBodySchema = z.object({
 	modelId: z.string().min(1),
 	message: z.string().min(1).max(32000),
 	allowFallback: z.boolean().default(false),
+	/** R5 (Task 6): client-generated user-message id for idempotent reuse. */
+	clientMessageId: z.string().uuid().optional(),
 });
 
 export type ChatRequestBody = z.infer<typeof ChatRequestBodySchema>;

@@ -17,6 +17,8 @@ import type { MessageUsage, ModelUsed } from "../../types/index";
  */
 
 export interface PersistAssistantMessageInput {
+	/** R5 (Task 6): explicit row id; generated when omitted. */
+	id?: string;
 	userId: string;
 	conversationId: string;
 	modelId: string;
@@ -55,7 +57,7 @@ export async function persistAssistantMessage(
 
 	// Id generated here (not via INSERT ... RETURNING) so the DbLike union
 	// (NodePg | PGlite insert builders) needs no returning() call.
-	const id = randomUUID();
+	const id = input.id ?? randomUUID();
 	await db
 		.insert(messages)
 		.values({

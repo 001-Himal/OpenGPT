@@ -119,12 +119,11 @@ export interface Attachment extends SyncFields {
 }
 
 /**
- * Single settings row per user. Server PK `id` IS the user id
- * (id === userId invariant); `userId` mirrors it for app-level shapes.
+ * Single settings row per user. The PK `id` IS the owner user id
+ * (there is no separate userId field) — owner scope is `id`.
  */
 export interface Settings extends SyncFields {
 	id: string;
-	userId: string;
 	theme: "system" | "light" | "dark";
 	customInstructions: string | null;
 	enterToSend: boolean;

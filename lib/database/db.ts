@@ -14,8 +14,9 @@ import type {
  * of truth; this cache only paints fast, works offline, and queues writes.
  *
  * Server `user_settings` is mirrored as the `settings` table
- * (Settings.id === userId). Meta keys include `lastPulledAt` (epoch ms of
- * the last successful sync pull, written by Task 5).
+ * (Settings.id is the owner user id; no separate userId field).
+ * Meta keys include `lastPulledAt` (epoch ms of the last successful
+ * sync pull, written by Task 5).
  */
 
 export type OutboxEntity =
@@ -68,7 +69,7 @@ export class HimalDb extends Dexie {
 			conversations: "id, projectId, userId, updatedAt, lastMessageAt, title",
 			messages: "id, conversationId, userId, createdAt, updatedAt",
 			projects: "id, userId, updatedAt",
-			settings: "id, userId",
+			settings: "id",
 			memories: "id, userId, layer, updatedAt",
 			outbox: "++seq, entity, entityId, createdAt",
 			meta: "key",

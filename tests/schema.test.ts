@@ -183,15 +183,66 @@ describe("parseBlocks", () => {
 		]);
 	});
 
-	it("reserved block types are schema-validated", () => {
+	it("reserved block types are schema-validated (all 8 variants, exact)", () => {
 		expect(
 			parseBlocks([
+				{
+					type: "chart",
+					chartType: "bar",
+					data: [{ label: "a", value: 1 }],
+					options: { title: "T" },
+				},
+				{
+					type: "image",
+					src: "https://example.com/x.png",
+					alt: "Alt text",
+					caption: "Caption",
+				},
+				{ type: "file", fileId: "file-1", name: "doc.pdf" },
+				{
+					type: "interactive",
+					component: "counter",
+					props: { initial: 0 },
+				},
 				{ type: "openuI", lang: 'formText "x" submit :: "Go"' },
-				{ type: "citation", url: "https://example.com", title: "Ex" },
+				{
+					type: "citation",
+					url: "https://example.com",
+					title: "Ex",
+					snippet: "A snippet",
+				},
 				{ type: "tool_call", tool: "search", args: { q: "hi" }, callId: "c1" },
 				{ type: "tool_result", tool: "search", callId: "c1", result: [1, 2], ok: true },
 			]),
-		).toHaveLength(4);
+		).toEqual([
+			{
+				type: "chart",
+				chartType: "bar",
+				data: [{ label: "a", value: 1 }],
+				options: { title: "T" },
+			},
+			{
+				type: "image",
+				src: "https://example.com/x.png",
+				alt: "Alt text",
+				caption: "Caption",
+			},
+			{ type: "file", fileId: "file-1", name: "doc.pdf" },
+			{
+				type: "interactive",
+				component: "counter",
+				props: { initial: 0 },
+			},
+			{ type: "openuI", lang: 'formText "x" submit :: "Go"' },
+			{
+				type: "citation",
+				url: "https://example.com",
+				title: "Ex",
+				snippet: "A snippet",
+			},
+			{ type: "tool_call", tool: "search", args: { q: "hi" }, callId: "c1" },
+			{ type: "tool_result", tool: "search", callId: "c1", result: [1, 2], ok: true },
+		]);
 	});
 });
 

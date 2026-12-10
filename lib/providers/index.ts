@@ -36,12 +36,15 @@ export function listProviders(): {
 	name: string;
 	kind: ProviderDef["kind"];
 	configured: boolean;
+	/** Env var NAME only (never the value) — safe to send to the client. */
+	envKey?: string;
 }[] {
 	return PROVIDERS.map((def) => ({
 		id: def.id,
 		name: def.name,
 		kind: def.kind,
 		configured: isConfigured(def),
+		envKey: def.envKey,
 	}));
 }
 

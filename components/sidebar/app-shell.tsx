@@ -10,6 +10,7 @@ import { useAuthStore } from "@/stores/auth-store";
 import { useChatStore } from "@/stores/chat-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { Button } from "@/components/ui/button";
+import { DataRecoveryBanner } from "@/components/data-recovery-banner";
 import { MobileDrawer } from "@/components/mobile/mobile-drawer";
 import { DesktopSidebar } from "./desktop-sidebar";
 
@@ -160,6 +161,8 @@ export function AppShell({
 						) : null}
 					</header>
 				)}
+
+				<DataRecoveryBanner />
 
 				<div className="flex min-h-0 flex-1 flex-col overflow-hidden">
 					{children}

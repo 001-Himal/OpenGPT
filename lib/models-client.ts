@@ -13,6 +13,8 @@ export interface ProviderInfo {
 	name: string;
 	kind: ProviderKind;
 	configured: boolean;
+	/** Env var NAME (not the secret value) when the provider uses one. */
+	envKey?: string;
 }
 
 export interface ModelsResponse {

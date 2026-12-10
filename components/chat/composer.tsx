@@ -29,7 +29,7 @@ export interface ComposerProps {
  * `settings.enterToSend` (default true): Enter sends, Shift+Enter breaks;
  * when false, Cmd/Ctrl+Enter sends.
  *
- * The shipped store has no dismiss action and no queued signal, so the
+ * The shipped store has no dismiss action, so the
  * banner dismiss is local state keyed by conversation+code. The key is
  * reset whenever the user sends again and whenever the store's
  * streamError transitions to null, so every NEW error occurrence (even an
@@ -40,7 +40,14 @@ export function Composer({ conversationId }: ComposerProps) {
 	const stopStreaming = useChatStore((s) => s.stopStreaming);
 	const streaming = useChatStore((s) => s.streaming);
 	const streamError = useChatStore((s) => s.streamError);
+	const queuedIds = useChatStore((s) => s.queuedIds);
+	const conversationMessages = useChatStore(
+		(s) => s.messagesById[conversationId],
+	);
 	const enterToSend = useSettingsStore((s) => s.settings?.enterToSend ?? true);
+	const hasQueuedUserMessage = (conversationMessages ?? []).some(
+		(m) => m.role === "user" && queuedIds.includes(m.id),
+	);
 
 	const [text, setText] = useState("");
 	const [dismissedKey, setDismissedKey] = useState<string | null>(null);
@@ -82,6 +89,8 @@ export function Composer({ conversationId }: ComposerProps) {
 	};
 
 	const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+		// IME composition: Enter confirms the composition, never sends.
+		if (event.nativeEvent.isComposing) return;
 		if (event.key !== "Enter") return;
 		if (enterToSend) {
 			if (!event.shiftKey) {
@@ -137,6 +146,14 @@ export function Composer({ conversationId }: ComposerProps) {
 					<PromptInputSubmit disabled={!text.trim()} />
 				)}
 			</PromptInput>
+			{hasQueuedUserMessage ? (
+				<p
+					role="status"
+					className="mx-auto mt-2 w-full max-w-3xl text-center text-xs text-muted-foreground"
+				>
+					Queued — will send when online
+				</p>
+			) : null}
 		</div>
 	);
 }

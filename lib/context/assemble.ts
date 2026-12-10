@@ -10,11 +10,16 @@ import type { Conversation, Message, Settings } from "../../types/index";
  *
  * Token estimate is the documented `Math.ceil(chars / 4)` heuristic (no
  * tokenizer dependency). The system string ALWAYS counts toward the
- * budget and is always included. History is walked newest → oldest and
- * a message is included only while the cumulative estimate stays within
- * `budgetTokens` (a too-large message is skipped and older, smaller
- * ones may still fit); the result is re-reversed into chronological
- * order. Tool-role messages are skipped entirely; within a message,
+ * budget and is always included. History is walked newest → oldest.
+ *
+ * Newest-message guarantee (final-review fix): the newest message with
+ * content is ALWAYS included, even if it alone exceeds `budgetTokens`
+ * (in the chat route that is the just-sent user turn — dropping it
+ * would send the model a prompt with no question). The budget then
+ * applies to older fill only. Older fill uses SKIP, not break: a
+ * too-large older message is skipped and smaller ones before it may
+ * still fit. The result is re-reversed into chronological order.
+ * Tool-role messages are skipped entirely; within a message,
  * unsupported block types are skipped per-block.
  */
 
@@ -24,6 +29,18 @@ export const APP_DEFAULT_SYSTEM_PROMPT = APP_DEFAULT;
 
 export function estimateTokens(text: string): number {
 	return Math.ceil(text.length / 4);
+}
+
+/**
+ * Token budget for one model attempt: 75% of its registry
+ * `contextWindow` (heuristic consistent with the store/server posture:
+ * leaves headroom for the reply + provider-side counting differences).
+ * Exported as the testable seam for budget behaviour — callers/tests
+ * can size a tiny window instead of seeding a tiny registry model.
+ */
+export function budgetTokensForContextWindow(contextWindow: number): number {
+	if (!Number.isFinite(contextWindow) || contextWindow <= 0) return 0;
+	return Math.floor(contextWindow * 0.75);
 }
 
 export interface AssembleContextInput {
@@ -88,11 +105,22 @@ export function assembleContext(input: AssembleContextInput): AssembledContext {
 	const included: AssembledMessage[] = [];
 
 	const walked = [...input.messages].reverse();
+	let newestTaken = false;
 	for (const message of walked) {
 		if (message.role === "tool") continue;
 		const content = messageToContent(message);
 		if (!content) continue;
 		const cost = estimateTokens(content);
+		if (!newestTaken) {
+			// Newest-message guarantee (see header): always take the
+			// newest content-bearing message regardless of budget.
+			newestTaken = true;
+			cumulative += cost;
+			included.push({ role: message.role, content });
+			continue;
+		}
+		// Older fill: SKIP (not break) messages that do not fit —
+		// a smaller message further back may still fit the budget.
 		if (cumulative + cost > input.budgetTokens) continue;
 		cumulative += cost;
 		included.push({ role: message.role, content });

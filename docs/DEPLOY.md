@@ -1,7 +1,9 @@
 # HIMAL AI — Deploy Guide & Phase 1 Gate Evidence
 
-Status at Task 11 (2026-12-10): the codebase is **deploy-ready** (build,
-unit, dev e2e, and production-PWA suites green — see Gate Checklist), but
+Status at Task 11 (2026-12-10): the codebase is **deploy-ready locally**
+(build + unit + dev e2e proven; production-PWA suite only **Partial** —
+SW registration/precache proven, offline thread restore parked as a
+Phase 1.1 pre-deploy blocker, see Gate Checklist), but
 **no real deployment has been performed and no real provider key has been
 exercised**. Real Vercel/Neon provisioning and a real free-model
 round-trip are DEFERRED until the owner creates the accounts/keys. This
@@ -90,7 +92,7 @@ Recorded verification (Task 11, 2026-12-10, this machine):
 | Model selector (provider → model), persisted per conversation | ✅ Proven (mocked models) | `tests/e2e/models.spec.ts` Case A, `app/api/models/route.ts` + server-side enable validation in `tests/conversation-routes.test.ts` (`model_not_enabled`) |
 | Copy message; edit user message + resend; regenerate | ✅ Proven | `tests/e2e/chat.spec.ts` (edit-resend, regenerate idempotency via clientMessageId) |
 | Local persistence (survives reload; offline read of history) | ⚠️ Partial — see Known blockers | Dexie persistence across reload proven in dev e2e (`tests/e2e/chat.spec.ts` flows, cross-device spec); **networkless reload currently blocked** (below) |
-| Settings: API keys/base URLs, theme, custom instructions, data export/import/delete-all | ✅ Proven, with design note | `tests/e2e/settings.spec.ts`, `tests/export-import.test.ts`, `tests/data.test.ts`. Note: provider keys are **server env only** by design (Settings shows configured status); there is deliberately no in-DB key storage. |
+| Settings: API keys/base URLs, theme, custom instructions, data export/import/delete-all | ✅ Proven, with design note | `tests/e2e/settings.spec.ts`, `tests/export-import.test.ts`, `tests/data.test.ts`. Note: provider keys are **server env only** by design (Settings shows configured status); there is deliberately no in-DB key storage. Delete-all **tombstones** rows server-side (soft delete with bumped versions) rather than hard-deleting, so a stale device's push CAS-conflicts instead of resurrecting wiped data; the local Dexie mirror is cleared too. |
 | **Real free-model round-trip** | ⏸️ **DEFERRED** — owner adds a free key later (§2). Do not claim done. | Adapter proven against local mock SSE only (`tests/providers.test.ts`) |
 | **Real Vercel/Neon deploy** | ⏸️ **DEFERRED** — no accounts/keys exist yet (§1 is the runbook) | `npm run build` green locally |
 | **Cross-device sync** | ✅ Automated proof PASSED | `tests/e2e/cross-device.spec.ts`: two browser contexts sharing one fake server; device B opens device A's conversation and sees both messages (desktop + mobile projects) |

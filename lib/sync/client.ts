@@ -143,8 +143,16 @@ async function applyRowToCache(
 	const tombstoned = cacheRow.deletedAt != null;
 	switch (table) {
 		case "conversations":
-			if (tombstoned) await deviceDb.conversations.delete(row.id);
-			else await deviceDb.conversations.put(cacheRow as never);
+			if (tombstoned) {
+				await deviceDb.conversations.delete(row.id);
+				// Cascade (Issue 2): a conversation tombstone also purges
+				// its cached messages, even if their own tombstones are
+				// outside this pull window.
+				await deviceDb.messages
+					.where("conversationId")
+					.equals(row.id)
+					.delete();
+			} else await deviceDb.conversations.put(cacheRow as never);
 			return;
 		case "messages":
 			if (tombstoned) await deviceDb.messages.delete(row.id);

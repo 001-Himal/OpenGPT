@@ -17,14 +17,19 @@ export default function SignInPage() {
 		event.preventDefault();
 		setPending(true);
 		setError(null);
-		const { error } = await authClient.signIn.email({ email, password });
-		setPending(false);
-		if (error) {
-			setError(error.message ?? "Sign-in failed. Check your email and password.");
-			return;
+		try {
+			const { error } = await authClient.signIn.email({ email, password });
+			if (error) {
+				setError(error.message ?? "Sign-in failed. Check your email and password.");
+				return;
+			}
+			router.push("/");
+			router.refresh();
+		} catch {
+			setError("Sign-in failed. Check your email and password.");
+		} finally {
+			setPending(false);
 		}
-		router.push("/");
-		router.refresh();
 	}
 
 	return (

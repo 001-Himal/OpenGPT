@@ -202,7 +202,12 @@ async function seedServerConversation(): Promise<void> {
 	});
 }
 
+const savedOpenRouterKey = process.env.OPENROUTER_API_KEY;
+
 beforeAll(async () => {
+	// Conversation pushes now model-validate (Issue 5); fixtures that
+	// push use the free OpenRouter model, enabled with a fake key.
+	process.env.OPENROUTER_API_KEY = "fake-openrouter-key-for-test";
 	client = new PGlite();
 	pgdb = drizzle(client, { schema });
 	await migrate(pgdb, { migrationsFolder: "./drizzle" });
@@ -214,6 +219,8 @@ beforeAll(async () => {
 }, 30_000);
 
 afterAll(async () => {
+	if (savedOpenRouterKey === undefined) delete process.env.OPENROUTER_API_KEY;
+	else process.env.OPENROUTER_API_KEY = savedOpenRouterKey;
 	await client.close();
 	vi.unstubAllGlobals();
 });
@@ -234,6 +241,7 @@ beforeEach(async () => {
 		messagesById: {},
 		streaming: null,
 		streamError: null,
+		queuedIds: [],
 	});
 	useSettingsStore.setState({ settings: null });
 	useAuthStore.setState({ user: null, loading: true });
@@ -270,6 +278,140 @@ describe("chat store (fake-indexeddb cache + mock fetch server)", () => {
 		expect(entry?.op).toBe("upsert");
 		expect(entry?.baseVersion).toBe(0);
 		expect(state.streaming).toBeNull();
+		// Queued signal mirrors the outbox message op (Issue 4).
+		expect(state.queuedIds).toContain(msgs[0]!.id);
+	});
+
+	it("(a2) syncNow action flushes queued offline message, clears queuedIds, reloads state", async () => {
+		await seedServerConversation();
+		await useChatStore.getState().loadConversations();
+		await useChatStore.getState().loadMessages(CONV_ID);
+
+		offline = true;
+		await useChatStore.getState().sendMessage(CONV_ID, "queued then flushed");
+		const queuedId = useChatStore.getState().queuedIds[0];
+		expect(queuedId).toBeTruthy();
+
+		offline = false;
+		await useChatStore.getState().syncNow();
+		expect(useChatStore.getState().queuedIds).toEqual([]);
+		expect(await pendingOutbox()).toEqual([]);
+		const server = await fetchPull(pgdb, USER_ID, 0);
+		expect(server.messages.map((m) => m.id)).toContain(queuedId);
+		expect(
+			useChatStore.getState().messagesById[CONV_ID]?.map((m) => m.id),
+		).toContain(queuedId);
+	});
+
+	it("(d) create 4xx throws with status, caches/enqueues nothing; network failure falls back to outbox", async () => {
+		const FREE = "meta-llama/llama-3.3-70b-instruct:free";
+		vi.stubGlobal(
+			"fetch",
+			async (input: string, init?: RequestInit) => {
+				const url = new URL(input, "http://chat.test");
+				if (url.pathname === "/api/conversations") {
+					return Response.json(
+						{ error: "model_not_enabled" },
+						{ status: 400 },
+					);
+				}
+				return mockFetch(input, init);
+			},
+		);
+		await expect(
+			useChatStore
+				.getState()
+				.createConversation({ providerId: "openrouter", modelId: FREE }),
+		).rejects.toMatchObject({ status: 400 });
+		expect(await db.conversations.count()).toBe(0);
+		expect(await pendingOutbox()).toEqual([]);
+
+		// Network throw on create -> offline fallback row + queued push.
+		vi.stubGlobal(
+			"fetch",
+			async (input: string, init?: RequestInit) => {
+				const url = new URL(input, "http://chat.test");
+				if (url.pathname === "/api/conversations") {
+					throw new Error("offline");
+				}
+				return mockFetch(input, init);
+			},
+		);
+		const row = await useChatStore
+			.getState()
+			.createConversation({ providerId: "openrouter", modelId: FREE });
+		expect(row.providerId).toBe("openrouter");
+		expect(await db.conversations.get(row.id)).toBeDefined();
+		const server = await fetchPull(pgdb, USER_ID, 0);
+		expect(server.conversations.map((c) => c.id)).toContain(row.id);
+	});
+
+	it("(e) rename/delete 4xx revert optimistic state and queue nothing; delete success purges cached messages", async () => {
+		await seedServerConversation();
+		await useChatStore.getState().loadConversations();
+		// Cache a local message for the purge assertions.
+		await db.messages.put({
+			id: "msg-local-1",
+			userId: USER_ID,
+			conversationId: CONV_ID,
+			role: "user",
+			blocks: [{ type: "text", text: "cached" }],
+			modelUsed: null,
+			usage: null,
+			editedFromId: null,
+			attachments: null,
+			version: 1,
+			createdAt: 1,
+			updatedAt: 1,
+			deletedAt: null,
+		});
+		await useChatStore.getState().loadMessages(CONV_ID);
+
+		vi.stubGlobal(
+			"fetch",
+			async (input: string, init?: RequestInit) => {
+				const url = new URL(input, "http://chat.test");
+				if (url.pathname === `/api/conversations/${CONV_ID}`) {
+					return Response.json({ error: "invalid_request" }, { status: 400 });
+				}
+				return mockFetch(input, init);
+			},
+		);
+		await expect(
+			useChatStore.getState().renameConversation(CONV_ID, "Nope"),
+		).rejects.toMatchObject({ status: 400 });
+		expect(
+			useChatStore.getState().conversations.find((c) => c.id === CONV_ID)?.title,
+		).toBe("Seeded");
+		expect((await db.conversations.get(CONV_ID))?.title).toBe("Seeded");
+		expect(await pendingOutbox()).toEqual([]);
+
+		await expect(
+			useChatStore.getState().deleteConversation(CONV_ID),
+		).rejects.toMatchObject({ status: 400 });
+		expect(
+			useChatStore.getState().conversations.some((c) => c.id === CONV_ID),
+		).toBe(true);
+		expect(await db.messages.get("msg-local-1")).toBeDefined();
+		expect(await pendingOutbox()).toEqual([]);
+
+		// Successful delete purges cached messages for the conversation.
+		vi.stubGlobal(
+			"fetch",
+			async (input: string, init?: RequestInit) => {
+				const url = new URL(input, "http://chat.test");
+				if (url.pathname === `/api/conversations/${CONV_ID}`) {
+					return Response.json({ id: CONV_ID, version: 2 });
+				}
+				return mockFetch(input, init);
+			},
+		);
+		await useChatStore.getState().deleteConversation(CONV_ID);
+		expect(
+			useChatStore.getState().conversations.some((c) => c.id === CONV_ID),
+		).toBe(false);
+		expect(await db.messages.get("msg-local-1")).toBeUndefined();
+		expect(useChatStore.getState().messagesById[CONV_ID]).toBeUndefined();
 	});
 
 	it("(b) online send: deltas accumulate mid-flight, after close [user,assistant] exactly once, user id == client-generated", async () => {

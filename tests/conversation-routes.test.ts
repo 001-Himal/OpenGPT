@@ -33,6 +33,10 @@ const mocks = vi.hoisted(() => {
 		UnauthorizedError,
 		requireUser: vi.fn(),
 		db: null as unknown,
+		capturedChatRequests: [] as Array<{
+			modelId: string;
+			messages: Array<{ role: string; content: string }>;
+		}>,
 	};
 });
 
@@ -45,6 +49,38 @@ vi.mock("@/lib/server/db/index", () => ({
 	createDb: () => mocks.db,
 	createDbFromClient: () => mocks.db,
 }));
+
+// Capture the ChatRequest the route hands the adapter (final-review
+// Issue 1), keeping the real registry/env logic for everything else.
+vi.mock("@/lib/providers/index", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("@/lib/providers/index")>();
+	return {
+		...actual,
+		getAdapter: (providerId: string) => {
+			if (!actual.listProviders().some((p) => p.id === providerId)) {
+				throw new Error("unknown provider");
+			}
+			return {
+				id: providerId,
+				kind: "openai-compatible" as const,
+				listModels: async () => [],
+				streamChat: async function* (req: {
+					modelId: string;
+					messages: Array<{ role: string; content: string }>;
+				}) {
+					mocks.capturedChatRequests.push(req);
+					yield { type: "text-delta" as const, text: "ok" };
+					yield {
+						type: "done" as const,
+						modelId: req.modelId,
+						userMessageId: "",
+					};
+				},
+			};
+		},
+	};
+});
 
 // Imports after vi.mock registration (hoisted by vitest regardless).
 import { POST as chatPOST } from "../app/api/chat/route";
@@ -109,6 +145,7 @@ describe("conversation route handlers (mocked session + PGlite db)", () => {
 		await pgdb.delete(schema.messages);
 		await pgdb.delete(schema.conversations);
 		await pgdb.delete(schema.userSettings);
+		mocks.capturedChatRequests.length = 0;
 		mocks.requireUser.mockReset();
 		mocks.requireUser.mockResolvedValue({
 			id: USER_A,
@@ -339,5 +376,86 @@ describe("conversation route handlers (mocked session + PGlite db)", () => {
 		);
 		expect(missing.status).toBe(404);
 		expect(await missing.json()).toEqual({ error: "not_found" });
+	});
+
+	it("chat assembler: settings + conversation system in hierarchy order; newest kept, oldest dropped over budget", async () => {
+		const CONV = "11111111-2222-4333-8444-555555555555";
+		await pgdb.insert(schema.userSettings).values({
+			id: USER_A,
+			theme: "system",
+			customInstructions: "USER_RULES_MARKER",
+			enterToSend: true,
+			defaultProviderId: null,
+			defaultModelId: null,
+			paidModelsEnabled: false,
+			version: 1,
+			createdAt: 1,
+			updatedAt: 1,
+		});
+		await pgdb.insert(schema.conversations).values({
+			id: CONV,
+			userId: USER_A,
+			title: "Assembler",
+			projectId: null,
+			providerId: "openrouter",
+			modelId: FREE_MODEL,
+			systemInstruction: "CONV_RULES_MARKER",
+			archivedAt: null,
+			pinned: false,
+			messageCount: 24,
+			lastMessageAt: 1_700_000_100_000,
+			version: 1,
+			createdAt: 1_700_000_000_000,
+			updatedAt: 1_700_000_100_000,
+			deletedAt: null,
+		});
+		// 24 history messages x 20k chars (~5k tokens each) > the
+		// 0.75*131072 budget, so oldest must drop while newest survives.
+		const history = Array.from({ length: 24 }, (_, i) => ({
+			id: `hist-${i}`,
+			userId: USER_A,
+			conversationId: CONV,
+			role: i % 2 === 0 ? ("user" as const) : ("assistant" as const),
+			blocks: [
+				{
+					type: "text" as const,
+					text:
+						(i === 0 ? "OLDEST_MARKER " : `history-${i} `) +
+						"x".repeat(20_000),
+				},
+			],
+			version: 1,
+			createdAt: 1_700_000_000_000 + i * 1000,
+			updatedAt: 1_700_000_000_000 + i * 1000,
+			deletedAt: null,
+		}));
+		await pgdb.insert(schema.messages).values(history);
+
+		const res = await chatPOST(
+			jsonReq("POST", {
+				conversationId: CONV,
+				providerId: "openrouter",
+				modelId: FREE_MODEL,
+				message: "hello assembler newest",
+			}),
+		);
+		expect(res.status).toBe(200);
+		await res.text();
+
+		expect(mocks.capturedChatRequests).toHaveLength(1);
+		const req = mocks.capturedChatRequests[0]!;
+		const system = req.messages[0];
+		expect(system?.role).toBe("system");
+		const content = system?.content ?? "";
+		const iApp = content.indexOf("You are HIMAL AI");
+		const iUser = content.indexOf("USER_RULES_MARKER");
+		const iConv = content.indexOf("CONV_RULES_MARKER");
+		expect(iApp).toBeGreaterThanOrEqual(0);
+		expect(iUser).toBeGreaterThan(iApp);
+		expect(iConv).toBeGreaterThan(iUser);
+
+		const joined = req.messages.map((m) => m.content).join("\n");
+		expect(joined).toContain("hello assembler newest");
+		expect(joined).not.toContain("OLDEST_MARKER");
 	});
 });

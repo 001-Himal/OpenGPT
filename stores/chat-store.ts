@@ -30,7 +30,13 @@ import { useSettingsStore } from "./settings-store";
  *   end (incl. abort) it syncs and reloads from cache.
  * - Pre-stream fetch failure (offline) enqueues the user row (canonical
  *   Task 2 outbox shape, R6: entity "messages", entry.baseVersion 0) and
- *   attempts `syncNow()`; the message stays cached + queued.
+ *   attempts `syncNow()`; the message stays cached + queued. `queuedIds`
+ *   mirrors Dexie outbox message ops for the UI chip/note, refreshed
+ *   after enqueue, after every sync, and on `loadMessages`.
+ * - HTTP discipline (final-review Issue 5): only network-throw or 5xx
+ *   fall back to the outbox. A 4xx throws an `Error` carrying `.status`,
+ *   enqueues nothing, and rename/archive/delete revert optimistic
+ *   state from the pre-call cache snapshot.
  * - `regenerate` re-sends the preceding user turn with its EXISTING id
  *   (R5 idempotent reuse: no duplicate user row, fresh assistant row).
  *   `editUserMessage` appends a new user row (`editedFromId` set) and
@@ -64,6 +70,11 @@ export interface ChatStoreState {
 	messagesById: Record<string, Message[]>;
 	streaming: ChatStreamingState | null;
 	streamError: StreamErrorState | null;
+	/** Message ids with a pending outbox op (shown as "Queued" in UI). */
+	queuedIds: string[];
+	refreshQueued: () => Promise<void>;
+	/** Flush+pull via the sync client, then reload cache into state. */
+	syncNow: () => Promise<void>;
 	loadConversations: () => Promise<void>;
 	loadMessages: (conversationId: string) => Promise<void>;
 	sendMessage: (
@@ -132,6 +143,21 @@ async function resolveConversationModel(input?: {
 	return { providerId: chosen.providerId, modelId: chosen.id };
 }
 
+/** Error carrying the HTTP status (4xx = caller/selection error, never queued). */
+function httpStatusError(status: number, message: string): Error & { status: number } {
+	const error = new Error(message) as Error & { status: number };
+	error.status = status;
+	return error;
+}
+
+function isClientHttpError(error: unknown): boolean {
+	if (typeof error !== "object" || error === null || !("status" in error)) {
+		return false;
+	}
+	const status = (error as { status: unknown }).status;
+	return typeof status === "number" && status >= 400 && status < 500;
+}
+
 /** Parse a full conversation row from a JSON body, or null when unusable. */
 async function parseConversationRow(
 	res: Response,
@@ -187,6 +213,22 @@ interface PerformSendArgs {
 }
 
 export const useChatStore = create<ChatStoreState>()((set, get) => {
+	async function refreshQueued(): Promise<void> {
+		const entries = await db.outbox.orderBy("seq").toArray();
+		const ids = entries
+			.filter(
+				(e) =>
+					e.entity === "messages" || (e.entity as string) === "message",
+			)
+			.map((e) => e.entityId);
+		set({ queuedIds: [...new Set(ids)] });
+	}
+
+	async function syncNowAndRefresh(): Promise<void> {
+		await syncNow();
+		await refreshQueued();
+	}
+
 	async function refreshMessages(conversationId: string): Promise<Message[]> {
 		const rows = await listCachedMessages(conversationId);
 		set((s) => ({
@@ -269,6 +311,7 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 				payload: row,
 				baseVersion: 0,
 			});
+			await refreshQueued();
 		};
 
 		const controller = new AbortController();
@@ -302,7 +345,7 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 			set({ streaming: null });
 			if (activeController === controller) activeController = null;
 			await enqueueUserRow();
-			await syncNow();
+			await syncNowAndRefresh();
 			return;
 		}
 
@@ -327,7 +370,7 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 			});
 			if (activeController === controller) activeController = null;
 			await enqueueUserRow();
-			await syncNow();
+			await syncNowAndRefresh();
 			return;
 		}
 
@@ -415,7 +458,7 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 		set({ streaming: null });
 		if (activeController === controller) activeController = null;
 
-		await syncNow();
+		await syncNowAndRefresh();
 		const reloaded = await refreshMessages(conversationId);
 		const pulledAssistant = reloaded.some(
 			(m) =>
@@ -454,7 +497,7 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 				payload: partial,
 				baseVersion: 0,
 			});
-			await syncNow();
+			await syncNowAndRefresh();
 			await refreshMessages(conversationId);
 		}
 	}
@@ -464,16 +507,30 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 		messagesById: {},
 		streaming: null,
 		streamError: null,
+		queuedIds: [],
+
+		refreshQueued: async () => {
+			await refreshQueued();
+		},
+
+		syncNow: async () => {
+			await syncNow();
+			await refreshQueued();
+			set({ conversations: await listCachedConversations() });
+			for (const conversationId of Object.keys(get().messagesById)) {
+				await refreshMessages(conversationId);
+			}
+		},
 
 		loadConversations: async () => {
 			set({ conversations: await listCachedConversations() });
-			await syncNow();
+			await syncNowAndRefresh();
 			set({ conversations: await listCachedConversations() });
 		},
 
 		loadMessages: async (conversationId: string) => {
 			await refreshMessages(conversationId);
-			await syncNow();
+			await syncNowAndRefresh();
 			await refreshMessages(conversationId);
 		},
 
@@ -583,7 +640,7 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 				payload: updated,
 				baseVersion: prev.version,
 			});
-			await syncNow();
+			await syncNowAndRefresh();
 			set({ conversations: await listCachedConversations() });
 		},
 
@@ -600,7 +657,8 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 					headers: { "content-type": "application/json" },
 					body: JSON.stringify({ title, providerId, modelId }),
 				});
-				if (!res.ok) throw new Error(`create failed (${res.status})`);
+				if (!res.ok)
+					throw httpStatusError(res.status, `create failed (${res.status})`);
 				const row = await parseConversationRow(res);
 				if (!row) throw new Error("create failed (invalid response)");
 				await cacheConversation(row);
@@ -610,8 +668,10 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 						: [row, ...s.conversations],
 				}));
 				return row;
-			} catch {
-				// Network/HTTP failure: client-uuid row, cached + queued as a
+			} catch (error) {
+				// 4xx: server rejected the pair/body — surface it, queue nothing.
+				if (isClientHttpError(error)) throw error;
+				// Network/5xx failure: client-uuid row, cached + queued as a
 				// canonical conversations upsert (baseVersion 0), then sync.
 				const now = Date.now();
 				const userId =
@@ -649,7 +709,7 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 					payload: row,
 					baseVersion: 0,
 				});
-				await syncNow();
+				await syncNowAndRefresh();
 				return (await getCachedConversation(row.id)) ?? row;
 			}
 		},
@@ -677,7 +737,8 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 					headers: { "content-type": "application/json" },
 					body: JSON.stringify({ title }),
 				});
-				if (!res.ok) throw new Error(`rename failed (${res.status})`);
+				if (!res.ok)
+					throw httpStatusError(res.status, `rename failed (${res.status})`);
 				const row = await parseConversationRow(res);
 				if (row && row.id === id) {
 					await cacheConversation(row);
@@ -687,7 +748,17 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 						),
 					}));
 				}
-			} catch {
+			} catch (error) {
+				if (isClientHttpError(error)) {
+					// 4xx: revert optimistic state from the pre-call snapshot.
+					await cacheConversation(prev);
+					set((s) => ({
+						conversations: s.conversations.some((c) => c.id === id)
+							? s.conversations.map((c) => (c.id === id ? prev : c))
+							: [...s.conversations, prev],
+					}));
+					throw error;
+				}
 				await enqueueOutbox({
 					entity: "conversations",
 					entityId: id,
@@ -695,7 +766,7 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 					payload: updated,
 					baseVersion: prev.version,
 				});
-				await syncNow();
+				await syncNowAndRefresh();
 				set({ conversations: await listCachedConversations() });
 			}
 		},
@@ -725,7 +796,8 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 					headers: { "content-type": "application/json" },
 					body: JSON.stringify({ archivedAt }),
 				});
-				if (!res.ok) throw new Error(`archive failed (${res.status})`);
+				if (!res.ok)
+					throw httpStatusError(res.status, `archive failed (${res.status})`);
 				const row = await parseConversationRow(res);
 				if (row && row.id === id) {
 					await cacheConversation(row);
@@ -735,7 +807,16 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 						),
 					}));
 				}
-			} catch {
+			} catch (error) {
+				if (isClientHttpError(error)) {
+					await cacheConversation(prev);
+					set((s) => ({
+						conversations: s.conversations.some((c) => c.id === id)
+							? s.conversations.map((c) => (c.id === id ? prev : c))
+							: [...s.conversations, prev],
+					}));
+					throw error;
+				}
 				await enqueueOutbox({
 					entity: "conversations",
 					entityId: id,
@@ -743,7 +824,7 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 					payload: updated,
 					baseVersion: prev.version,
 				});
-				await syncNow();
+				await syncNowAndRefresh();
 				set({ conversations: await listCachedConversations() });
 			}
 		},
@@ -753,17 +834,45 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 				get().conversations.find((c) => c.id === id) ??
 				(await getCachedConversation(id));
 			const baseVersion = prev?.version ?? 0;
+			// Snapshot cached messages so a 4xx revert can restore them;
+			// on success/fallback the cascade purge below stands.
+			const prevMessages =
+				get().messagesById[id] ?? (await listCachedMessages(id));
 			await deleteCachedConversation(id);
-			set((s) => ({
-				conversations: s.conversations.filter((c) => c.id !== id),
-			}));
+			// Cascade (Issue 2): purge this conversation's cached messages.
+			await db.messages.where("conversationId").equals(id).delete();
+			set((s) => {
+				const messagesById = { ...s.messagesById };
+				delete messagesById[id];
+				return {
+					conversations: s.conversations.filter((c) => c.id !== id),
+					messagesById,
+				};
+			});
 			try {
 				const res = await fetch(`/api/conversations/${id}`, {
 					method: "DELETE",
 					credentials: "same-origin",
 				});
-				if (!res.ok) throw new Error(`delete failed (${res.status})`);
-			} catch {
+				if (!res.ok)
+					throw httpStatusError(res.status, `delete failed (${res.status})`);
+			} catch (error) {
+				if (isClientHttpError(error)) {
+					// 4xx: restore conversation + messages from snapshot, queue nothing.
+					if (prev) await cacheConversation(prev);
+					for (const message of prevMessages) {
+						await cacheMessage(message);
+					}
+					set((s) => ({
+						conversations: prev
+							? s.conversations.some((c) => c.id === id)
+								? s.conversations.map((c) => (c.id === id ? prev : c))
+								: [...s.conversations, prev]
+							: s.conversations,
+						messagesById: { ...s.messagesById, [id]: prevMessages },
+					}));
+					throw error;
+				}
 				await enqueueOutbox({
 					entity: "conversations",
 					entityId: id,
@@ -771,7 +880,7 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 					payload: prev ?? { id, version: baseVersion },
 					baseVersion,
 				});
-				await syncNow();
+				await syncNowAndRefresh();
 				set({ conversations: await listCachedConversations() });
 			}
 		},

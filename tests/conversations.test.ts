@@ -210,6 +210,53 @@ describe("conversations core (PGlite)", () => {
 		expect(await deleteConversation(pgdb, USER_A, created.id)).toBeNull();
 	});
 
+	it("delete cascades: live messages tombstoned in same call (version++/deleted_at set)", async () => {
+		const created = await createConversation(pgdb, USER_A, {
+			title: "Cascade",
+			providerId: "openrouter",
+			modelId: "m1",
+		});
+		await pgdb.insert(schema.messages).values([
+			{
+				id: "msg-c1",
+				userId: USER_A,
+				conversationId: created.id,
+				role: "user",
+				blocks: [{ type: "text", text: "one" }],
+				version: 1,
+				createdAt: T0 + 1,
+				updatedAt: T0 + 1,
+				deletedAt: null,
+			},
+			{
+				id: "msg-c2",
+				userId: USER_A,
+				conversationId: created.id,
+				role: "assistant",
+				blocks: [{ type: "text", text: "two" }],
+				version: 3,
+				createdAt: T0 + 2,
+				updatedAt: T0 + 2,
+				deletedAt: null,
+			},
+		]);
+
+		const result = await deleteConversation(pgdb, USER_A, created.id);
+		expect(result).toEqual({ id: created.id, version: 2 });
+
+		const rows = await pgdb
+			.select()
+			.from(schema.messages)
+			.where(eq(schema.messages.conversationId, created.id));
+		expect(rows).toHaveLength(2);
+		for (const row of rows) {
+			expect(row.deletedAt).not.toBeNull();
+			expect(row.updatedAt).toBe(row.deletedAt);
+		}
+		expect(rows.find((r) => r.id === "msg-c1")?.version).toBe(2);
+		expect(rows.find((r) => r.id === "msg-c2")?.version).toBe(4);
+	});
+
 	it("touchConversationCounters recomputes count + lastMessageAt (scoped, live only)", async () => {
 		const conv = await createConversation(pgdb, USER_A, {
 			title: "Counters",

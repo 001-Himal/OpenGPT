@@ -7,9 +7,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as schema from "../lib/server/db/schema";
 import {
 	exportUserData,
+	getUserSettings,
 	importUserData,
 	wipeUserData,
 } from "../lib/server/data";
+import { deleteConversation } from "../lib/server/conversations";
+import { applyPush, fetchPull } from "../lib/server/sync";
 import { buildExportBundle } from "../lib/data/export-import";
 
 const USER_A = "user-a";
@@ -227,9 +230,17 @@ describe("server data core (export/import/wipe over PGlite)", () => {
 		await seedUserB();
 		const bundle = await exportUserData(pgdb, USER_A);
 
-		// Free the exported ids (as if the source account wiped its data),
-		// then import the bundle under user B.
-		await wipeUserData(pgdb, USER_A);
+		// Free the exported ids, simulating import on a fresh target where
+		// those ids were never used. (A tombstone wipe would RETAIN the
+		// PKs as tombstones and the global dedupe would skip them under
+		// B — that is the accepted tombstone semantics; here we remove
+		// the rows outright to exercise a fresh-target restore.)
+		await pgdb.delete(schema.memorySources).where(eq(schema.memorySources.userId, USER_A));
+		await pgdb.delete(schema.attachments).where(eq(schema.attachments.userId, USER_A));
+		await pgdb.delete(schema.messages).where(eq(schema.messages.userId, USER_A));
+		await pgdb.delete(schema.memories).where(eq(schema.memories.userId, USER_A));
+		await pgdb.delete(schema.conversations).where(eq(schema.conversations.userId, USER_A));
+		await pgdb.delete(schema.projects).where(eq(schema.projects.userId, USER_A));
 
 		const first = await importUserData(pgdb, USER_B, bundle);
 		// 1 project + 1 conversation + 1 message; settings upsert uncounted.
@@ -292,79 +303,197 @@ describe("server data core (export/import/wipe over PGlite)", () => {
 		expect(second).toEqual({ imported: 0, skipped: 3 });
 	});
 
-	it("wipeUserData deletes caller's rows in all tables, other user untouched, settings gone, auth kept", async () => {
+	it("wipeUserData TOMBSTONES caller's live rows in all tables (counts=live rows), other user untouched, auth kept", async () => {
 		await seedUserA();
 		await seedUserB();
 
 		const counts = await wipeUserData(pgdb, USER_A);
-		expect(counts.messages).toBeGreaterThanOrEqual(1);
+		// Seed A has 1 live + 1 already-tombstoned conversation/message:
+		// counts are LIVE rows tombstoned by this wipe.
+		expect(counts.messages).toBe(1);
 		expect(counts.attachments).toBe(1);
 		expect(counts.memorySources).toBe(1);
 		expect(counts.memories).toBe(1);
-		expect(counts.conversations).toBeGreaterThanOrEqual(1);
+		expect(counts.conversations).toBe(1);
 		expect(counts.projects).toBe(1);
 		expect(counts.settings).toBe(1);
 		expect(counts.providerConfigs).toBe(1);
 
-		// A's app rows gone everywhere.
-		expect(
-			await pgdb
+		// A's rows still EXIST as tombstones (deleted_at set, version bumped).
+		const aConvs = await pgdb
+			.select()
+			.from(schema.conversations)
+			.where(eq(schema.conversations.userId, USER_A));
+		expect(aConvs).toHaveLength(2);
+		const liveConv = aConvs.find((c) => c.id === "conv-a");
+		expect(liveConv?.deletedAt).not.toBeNull();
+		expect(liveConv?.version).toBe(2);
+		expect(liveConv?.updatedAt).toBe(liveConv?.deletedAt);
+		const aMsgs = await pgdb
+			.select()
+			.from(schema.messages)
+			.where(eq(schema.messages.userId, USER_A));
+		expect(aMsgs).toHaveLength(2);
+		expect(aMsgs.find((m) => m.id === "msg-a")?.deletedAt).not.toBeNull();
+		expect(aMsgs.find((m) => m.id === "msg-a")?.version).toBe(2);
+		for (const table of [
+			schema.projects,
+			schema.memories,
+			schema.attachments,
+			schema.providerConfigs,
+		] as const) {
+			const rows = await pgdb
 				.select()
-				.from(schema.conversations)
-				.where(eq(schema.conversations.userId, USER_A)),
-		).toEqual([]);
-		expect(
-			await pgdb
-				.select()
-				.from(schema.messages)
-				.where(eq(schema.messages.userId, USER_A)),
-		).toEqual([]);
-		expect(
-			await pgdb
-				.select()
-				.from(schema.projects)
-				.where(eq(schema.projects.userId, USER_A)),
-		).toEqual([]);
-		expect(
-			await pgdb
-				.select()
-				.from(schema.memories)
-				.where(eq(schema.memories.userId, USER_A)),
-		).toEqual([]);
-		expect(
-			await pgdb
-				.select()
-				.from(schema.attachments)
-				.where(eq(schema.attachments.userId, USER_A)),
-		).toEqual([]);
-		expect(
-			await pgdb
-				.select()
-				.from(schema.userSettings)
-				.where(eq(schema.userSettings.id, USER_A)),
-		).toEqual([]);
-		expect(
-			await pgdb
-				.select()
-				.from(schema.providerConfigs)
-				.where(eq(schema.providerConfigs.userId, USER_A)),
-		).toEqual([]);
+				.from(table)
+				.where(eq(table.userId, USER_A));
+			expect(rows).toHaveLength(1);
+			expect(rows[0]?.deletedAt).not.toBeNull();
+			expect(rows[0]?.version).toBe(2);
+		}
+		const aSettings = await pgdb
+			.select()
+			.from(schema.userSettings)
+			.where(eq(schema.userSettings.id, USER_A));
+		expect(aSettings).toHaveLength(1);
+		expect(aSettings[0]?.deletedAt).not.toBeNull();
 
-		// B untouched (conversation + settings remain).
+		// Settings GET after wipe: live-only query yields defaults.
+		const defaults = await getUserSettings(pgdb, USER_A);
+		expect(defaults.theme).toBe("system");
+		expect(defaults.customInstructions).toBeNull();
+		expect(defaults.version).toBe(0);
+
+		// B untouched (conversation + settings live).
 		const bConvs = await pgdb
 			.select()
 			.from(schema.conversations)
 			.where(eq(schema.conversations.userId, USER_B));
 		expect(bConvs.map((c) => c.id)).toEqual(["conv-b"]);
+		expect(bConvs[0]?.deletedAt).toBeNull();
 		const bSettings = await pgdb
 			.select()
 			.from(schema.userSettings)
 			.where(eq(schema.userSettings.id, USER_B));
 		expect(bSettings).toHaveLength(1);
+		expect(bSettings[0]?.deletedAt).toBeNull();
 
 		// Auth rows kept.
 		const users = await pgdb.select().from(schema.user);
 		expect(users.map((u) => u.id).sort()).toEqual([USER_A, USER_B].sort());
+	});
+
+	it("two-device wipe: stale push after wipe CAS-conflicts, row stays tombstoned, pull returns tombstones", async () => {
+		await pgdb.insert(schema.conversations).values({
+			id: "conv-wipe",
+			userId: USER_A,
+			title: "Before wipe",
+			projectId: null,
+			providerId: "openrouter",
+			modelId: "meta-llama/llama-3.3-70b-instruct:free",
+			pinned: false,
+			messageCount: 0,
+			lastMessageAt: null,
+			version: 1,
+			createdAt: T0,
+			updatedAt: T0,
+			deletedAt: null,
+		});
+		// Stale device B captured a v1 edit payload before the wipe.
+		const stalePush = {
+			upserts: {
+				conversations: [
+					{
+						id: "conv-wipe",
+						userId: USER_A,
+						title: "Stale edit",
+						projectId: null,
+						providerId: "openrouter",
+						modelId: "meta-llama/llama-3.3-70b-instruct:free",
+						systemInstruction: null,
+						archivedAt: null,
+						pinned: false,
+						messageCount: 0,
+						lastMessageAt: null,
+						version: 1,
+						createdAt: T0,
+						updatedAt: T0,
+						deletedAt: null,
+						baseVersion: 1,
+					},
+				],
+			},
+			deletes: [],
+		};
+
+		const counts = await wipeUserData(pgdb, USER_A);
+		expect(counts.conversations).toBe(1);
+
+		const result = await applyPush(pgdb, USER_A, stalePush as never);
+		expect(result.applied).toEqual([]);
+		expect(result.conflicts).toHaveLength(1);
+		expect(result.conflicts[0]?.table).toBe("conversations");
+		expect(
+			(result.conflicts[0]?.serverRow as { deletedAt?: number | null })?.deletedAt,
+		).not.toBeNull();
+
+		const row = (
+			await pgdb
+				.select()
+				.from(schema.conversations)
+				.where(eq(schema.conversations.id, "conv-wipe"))
+		)[0];
+		expect(row?.deletedAt).not.toBeNull();
+		expect(row?.title).toBe("Before wipe");
+		expect(row?.version).toBe(2);
+
+		// Pull since an old watermark returns the tombstone.
+		const pull = await fetchPull(pgdb, USER_A, 0);
+		expect(pull.conversations).toHaveLength(1);
+		expect(pull.conversations[0]?.deletedAt).not.toBeNull();
+	});
+
+	it("delete -> export -> fresh-import round-trip: no throw, orphans absent, live data intact", async () => {
+		await seedUserA();
+		// Delete conv-a via the core (cascade tombstones its messages).
+		const del = await deleteConversation(pgdb, USER_A, "conv-a");
+		expect(del).toEqual({ id: "conv-a", version: 2 });
+		// Defense probe: a live orphan message under the dead conversation
+		// (inserted directly, bypassing the cascade) must not export.
+		await pgdb.insert(schema.messages).values({
+			id: "msg-orphan",
+			userId: USER_A,
+			conversationId: "conv-a",
+			role: "user",
+			blocks: [{ type: "text", text: "orphan" }],
+			version: 1,
+			createdAt: T0 + 9000,
+			updatedAt: T0 + 9000,
+			deletedAt: null,
+		});
+
+		const bundle = await exportUserData(pgdb, USER_A);
+		expect(bundle.data.conversations.map((c) => c.id)).not.toContain("conv-a");
+		expect(bundle.data.messages.map((m) => m.id)).not.toContain("msg-a");
+		expect(bundle.data.messages.map((m) => m.id)).not.toContain("msg-orphan");
+
+		// Fresh import into B must not throw/rollback.
+		const result = await importUserData(pgdb, USER_B, bundle);
+		expect(result.imported).toBeGreaterThanOrEqual(0);
+		// A's live rows intact (proj/memories/settings export fine; the
+		// dead conversation was never exported).
+		const aProj = await pgdb
+			.select()
+			.from(schema.projects)
+			.where(eq(schema.projects.userId, USER_A));
+		expect(aProj).toHaveLength(1);
+		expect(aProj[0]?.deletedAt).toBeNull();
+		// No imported row for the deleted conversation under B.
+		const bDead = await pgdb
+			.select()
+			.from(schema.conversations)
+			.where(eq(schema.conversations.id, "conv-a"));
+		expect(bDead).toHaveLength(1);
+		expect(bDead[0]?.userId).toBe(USER_A);
 	});
 
 	it("importUserData accepts a hand-built bundle (fresh ids), preserves createdAt, bumps updatedAt to import time", async () => {

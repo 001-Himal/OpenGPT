@@ -122,6 +122,21 @@ function toText(value: unknown): string {
 }
 
 /**
+ * Parse a single unknown item: Zod-validate, else text-fallback. The
+ * per-item try/catch guards hostile inputs (throwing getters/proxies)
+ * that can make even `safeParse` throw — one bad item degrades to text
+ * in place instead of taking down the whole list (prd.md §9).
+ */
+function parseBlockItem(item: unknown): ContentBlock {
+	try {
+		const parsed = ContentBlockSchema.safeParse(item);
+		return parsed.success ? parsed.data : { type: "text" as const, text: toText(item) };
+	} catch {
+		return { type: "text" as const, text: toText(item) };
+	}
+}
+
+/**
  * Validate unknown input into ContentBlock[]. Invalid/unknown shapes fall
  * back to a plain-text block (`String(input ?? '')`) — never throws, so a
  * corrupt/provider-misbehaving payload can never crash the renderer.
@@ -129,14 +144,24 @@ function toText(value: unknown): string {
  * in place (position-preserving). An empty array stays empty.
  */
 export function parseBlocks(input: unknown): ContentBlock[] {
-	if (Array.isArray(input)) {
-		return input.map((item) => {
-			const parsed = ContentBlockSchema.safeParse(item);
-			return parsed.success ? parsed.data : { type: "text" as const, text: toText(item) };
-		});
+	try {
+		if (Array.isArray(input)) {
+			return input.map((item) => parseBlockItem(item));
+		}
+		return [parseBlockItem(input)];
+	} catch {
+		// Last-resort guard (e.g. Array.isArray/map on a hostile proxy):
+		// whole-input text fallback, never throw (prd.md §9).
+		return [{ type: "text", text: toText(input) }];
 	}
+}
 
-	const parsed = ContentBlockSchema.safeParse(input);
-	if (parsed.success) return [parsed.data];
-	return [{ type: "text", text: toText(input) }];
+/**
+ * Render choke point for stored message blocks (final-review fix):
+ * `MessageItem` runs every persisted `message.blocks` through this
+ * (→ `parseBlocks`) before `BlockRenderer`, so malformed/provider/
+ * import payloads degrade to text instead of crashing the thread.
+ */
+export function parseBlocksForMessage(blocks: unknown): ContentBlock[] {
+	return parseBlocks(blocks);
 }

@@ -1,5 +1,6 @@
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, isNull } from "drizzle-orm";
 
+import { listAllModels } from "../providers/index";
 import type { DbLike } from "./db/index";
 import {
 	conversations,
@@ -61,7 +62,22 @@ import {
  *
  * Apply order: projects, conversations, messages, settings, deletes —
  * so same-push FK references (project -> conversation -> message) insert
- * parents first. `messageCount` counters are NOT touched here (Task 9).
+ * parents first. `messageCount` counters are NOT touched here (Task 9);
+ * on conversation UPDATE the server counters are preserved (client
+ * values ignored — final-review M3), on INSERT client values are kept.
+ *
+ * Model validation (final-review Issue 5): a conversation upsert whose
+ * (providerId, modelId) pair CHANGES (or inserts) must be enabled for
+ * the caller (`listAllModels` with the live settings `paidEnabled`);
+ * otherwise it conflicts (own row on update, null on insert — no write,
+ * no leak). An unchanged pair is grandfathered even if the model was
+ * since disabled. Tombstone upserts (deletedAt set) skip validation —
+ * a delete intent must never be blocked by model enablement. Import
+ * (`lib/server/data.ts`) deliberately does NOT model-validate:
+ * restoring a backup whose models were since disabled must keep
+ * restore fidelity; only FK ownership is enforced there.
+ * Conversation deletes cascade-tombstone live messages in the same
+ * transaction (prd §6 invariant, final-review Issue 2).
  */
 
 function baseVersionOf(item: {
@@ -264,6 +280,24 @@ async function applyProject(
 	applied.push({ table: "projects", id: item.id, version });
 }
 
+/** Live-settings-aware model-enable check for one (provider, model) pair. */
+async function isPairEnabled(
+	db: DbLike,
+	userId: string,
+	providerId: string,
+	modelId: string,
+): Promise<boolean> {
+	const rows = await db
+		.select({ paidModelsEnabled: userSettings.paidModelsEnabled })
+		.from(userSettings)
+		.where(and(eq(userSettings.id, userId), isNull(userSettings.deletedAt)))
+		.limit(1);
+	const paidEnabled = rows[0]?.paidModelsEnabled ?? false;
+	return listAllModels({ paidEnabled }).some(
+		(m) => m.providerId === providerId && m.id === modelId && m.enabled,
+	);
+}
+
 async function applyConversation(
 	db: DbLike,
 	userId: string,
@@ -286,6 +320,14 @@ async function applyConversation(
 	const existing = byId;
 
 	if (!existing) {
+		// Insert: the pair is new, so it must be enabled (tombstones exempt).
+		if (
+			item.deletedAt == null &&
+			!(await isPairEnabled(db, userId, item.providerId, item.modelId))
+		) {
+			conflicts.push({ table: "conversations", id: item.id, serverRow: null });
+			return;
+		}
 		if (
 			item.projectId != null &&
 			!(await projectOwnedBy(db, userId, item.projectId))
@@ -323,6 +365,25 @@ async function applyConversation(
 		return;
 	}
 
+	// Pair-change validation (Issue 5): only a CHANGED pair must be
+	// enabled; an unchanged pair is grandfathered even if that model
+	// has since been disabled. Tombstone upserts are exempt.
+	const pairChanged =
+		existing.providerId !== item.providerId ||
+		existing.modelId !== item.modelId;
+	if (
+		pairChanged &&
+		item.deletedAt == null &&
+		!(await isPairEnabled(db, userId, item.providerId, item.modelId))
+	) {
+		conflicts.push({
+			table: "conversations",
+			id: item.id,
+			serverRow: conversationToClient(existing),
+		});
+		return;
+	}
+
 	if (
 		item.projectId != null &&
 		!(await projectOwnedBy(db, userId, item.projectId))
@@ -346,8 +407,10 @@ async function applyConversation(
 			systemInstruction: item.systemInstruction ?? null,
 			archivedAt: item.archivedAt ?? null,
 			pinned: item.pinned,
-			messageCount: item.messageCount,
-			lastMessageAt: item.lastMessageAt ?? null,
+			// M3: server counters win on update (client values ignored);
+			// insert (above) keeps the client's counters.
+			messageCount: existing.messageCount,
+			lastMessageAt: existing.lastMessageAt,
 			deletedAt: item.deletedAt ?? null,
 			version,
 			updatedAt: now,
@@ -688,6 +751,37 @@ async function applyDeleteConversation(
 			serverRow: fresh ? conversationToClient(fresh) : null,
 		});
 		return;
+	}
+	// Cascade (Issue 2): tombstone the conversation's live messages in
+	// the same transaction (deleted_at=now monotonic per row, version++).
+	// No separate applied entries — the conversation entry is the push
+	// receipt; message tombstones reach other devices via pull.
+	const liveMessages = await db
+		.select({
+			id: messages.id,
+			version: messages.version,
+			updatedAt: messages.updatedAt,
+		})
+		.from(messages)
+		.where(
+			and(
+				eq(messages.conversationId, del.id),
+				eq(messages.userId, userId),
+				isNull(messages.deletedAt),
+			),
+		);
+	for (const row of liveMessages) {
+		const ts = Math.max(now, row.updatedAt + 1);
+		await db
+			.update(messages)
+			.set({ deletedAt: ts, version: row.version + 1, updatedAt: ts })
+			.where(
+				and(
+					eq(messages.id, row.id),
+					eq(messages.userId, userId),
+					isNull(messages.deletedAt),
+				),
+			);
 	}
 	applied.push({ table: "conversations", id: del.id, version });
 }

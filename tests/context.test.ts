@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { APP_DEFAULT, assembleContext, estimateTokens } from "../lib/context/assemble";
+import {
+	APP_DEFAULT,
+	assembleContext,
+	budgetTokensForContextWindow,
+	estimateTokens,
+} from "../lib/context/assemble";
 import type { Conversation, Message, Settings } from "../types/index";
 
 const T0 = 1_700_000_000_000;
@@ -119,7 +124,8 @@ describe("assembleContext", () => {
 			{ role: "user", content: "n".repeat(40) },
 		]);
 
-		// Budget exactly the system cost: no history fits, system still present.
+		// Budget exactly the system cost: the newest-message guarantee
+		// (final-review fix) still keeps the newest message; system present.
 		const onlySystem = assembleContext({
 			conversation: null,
 			messages: [msg("x", "hello world this is a message")],
@@ -127,7 +133,67 @@ describe("assembleContext", () => {
 			budgetTokens: systemTokens,
 		});
 		expect(onlySystem.system).toBe(APP_DEFAULT);
-		expect(onlySystem.messages).toEqual([]);
+		expect(onlySystem.messages).toEqual([
+			{ role: "user", content: "hello world this is a message" },
+		]);
+	});
+
+	it("newest message guaranteed even when it alone exceeds a tiny budget; older too-large fill skipped (skip-not-break)", () => {
+		// Tiny budget via the exported seam (75% of a 100-token window).
+		const tiny = budgetTokensForContextWindow(100);
+		expect(tiny).toBe(75);
+		const result = assembleContext({
+			conversation: null,
+			messages: [
+				makeMessage({ id: "small-old", blocks: [{ type: "text", text: "tiny" }] }),
+				makeMessage({
+					id: "huge-mid",
+					blocks: [{ type: "text", text: "m".repeat(4000) }],
+				}),
+				makeMessage({
+					id: "newest",
+					role: "user",
+					blocks: [{ type: "text", text: "n".repeat(4000) }],
+				}),
+			],
+			settings: null,
+			budgetTokens: tiny,
+		});
+		// Newest took by guarantee; huge-mid skipped (over budget);
+		// skip-not-break lets the small older message in only if it
+		// fits — cumulative already exceeds tiny, so it is skipped too.
+		expect(result.messages).toEqual([
+			{ role: "user", content: "n".repeat(4000) },
+		]);
+
+		// Skip-not-break proof with room for the small older message:
+		// newest (40 chars) + huge mid (skipped) + tiny old (fits).
+		const skipProof = assembleContext({
+			conversation: null,
+			messages: [
+				makeMessage({ id: "a-old", blocks: [{ type: "text", text: "old!" }] }),
+				makeMessage({
+					id: "b-huge",
+					blocks: [{ type: "text", text: "h".repeat(4000) }],
+				}),
+				makeMessage({
+					id: "c-new",
+					blocks: [{ type: "text", text: "new!" }],
+				}),
+			],
+			settings: null,
+			budgetTokens: estimateTokens(APP_DEFAULT) + 10,
+		});
+		expect(skipProof.messages).toEqual([
+			{ role: "user", content: "old!" },
+			{ role: "user", content: "new!" },
+		]);
+	});
+
+	it("budget util is 75% of contextWindow (0 for non-positive)", () => {
+		expect(budgetTokensForContextWindow(131072)).toBe(98304);
+		expect(budgetTokensForContextWindow(0)).toBe(0);
+		expect(budgetTokensForContextWindow(-5)).toBe(0);
 	});
 
 	it("code block is fenced with its language; markdown/text pass through", () => {

@@ -97,8 +97,25 @@ async function setupChatMocks(
 	page: Page,
 	server: FakeServer,
 	getMode: () => ChatMode,
-): Promise<{ chatBodies: ChatBody[] }> {
+): Promise<{
+	chatBodies: ChatBody[];
+	pushBodies: Array<{
+		upserts?: { messages?: Array<{ id?: string }> };
+		deletes?: unknown[];
+	}>;
+	setNetworkDown: (down: boolean) => void;
+}> {
 	const chatBodies: ChatBody[] = [];
+	const pushBodies: Array<{
+		upserts?: { messages?: Array<{ id?: string }> };
+		deletes?: unknown[];
+	}> = [];
+	// Issue 4 reconnect test: while down, every API route aborts (fetch
+	// rejects like a lost network) without recording a server hit.
+	let networkDown = false;
+	const setNetworkDown = (down: boolean) => {
+		networkDown = down;
+	};
 	let assistantCounter = 0;
 	// NB: spaced `| --- | --- |` delimiters — micromark's gfm-table rejects
 	// the unspaced `|---|---|` form (verified empirically; real models emit
@@ -137,6 +154,10 @@ async function setupChatMocks(
 	});
 
 	await page.route("**/api/sync/push*", async (route) => {
+		if (networkDown) {
+			await route.abort("failed");
+			return;
+		}
 		let applied: { table: string; id: string; version: number }[] = [];
 		try {
 			const body = JSON.parse(route.request().postData() ?? "{}") as {
@@ -147,6 +168,7 @@ async function setupChatMocks(
 					settings?: Row | null;
 				};
 			};
+			pushBodies.push(body);
 			const store = (
 				table: "conversations" | "messages" | "projects",
 				rows: Row[] | undefined,
@@ -187,6 +209,10 @@ async function setupChatMocks(
 	});
 
 	await page.route("**/api/sync/pull*", async (route) => {
+		if (networkDown) {
+			await route.abort("failed");
+			return;
+		}
 		await route.fulfill({
 			status: 200,
 			contentType: "application/json",
@@ -201,6 +227,10 @@ async function setupChatMocks(
 	});
 
 	await page.route("**/api/chat", async (route) => {
+		if (networkDown) {
+			await route.abort("failed");
+			return;
+		}
 		let body: ChatBody = {};
 		try {
 			body = JSON.parse(route.request().postData() ?? "{}") as ChatBody;
@@ -269,7 +299,7 @@ async function setupChatMocks(
 		});
 	});
 
-	return { chatBodies };
+	return { chatBodies, pushBodies, setNetworkDown };
 }
 
 test("send renders markdown, table and code; regenerate reuses clientMessageId", async ({
@@ -446,4 +476,72 @@ test("edit user message: Save re-sends with edited text", async ({ page }) => {
 	await expect.poll(() => chatBodies.length).toBe(1);
 	expect(chatBodies[0].message).toBe("hello edited");
 	await expect(page.getByText("hello edited")).toBeVisible();
+});
+
+test("malformed stored blocks render as text fallback without crashing the thread", async ({
+	page,
+}) => {
+	const server = makeFakeServer();
+	server.messages = [
+		makeMessage(server, {
+			id: "seed-malformed",
+			role: "assistant",
+			createdAt: 10,
+			blocks: [
+				{ type: "text", text: 42 },
+				{ type: "code", language: "ts", code: { nested: true } },
+				null,
+				{ type: "table", columns: "not-an-array", rows: [] },
+				{ type: "text", text: "still alive" },
+			] as unknown[],
+		}),
+	];
+	await setupChatMocks(page, server, () => "success");
+	await page.goto("/chat/conv-1");
+
+	// Thread renders (no crash) and the valid trailing text shows.
+	await expect(page.getByText("still alive")).toBeVisible();
+	await expect(page.getByText("How can I help?")).toBeHidden();
+	const input = page.getByPlaceholder("Message HIMAL AI");
+	await expect(input).toBeEnabled();
+});
+
+test("offline send queues (chip + note), online event flushes via push and clears queued state", async ({
+	page,
+}) => {
+	const server = makeFakeServer();
+	const { pushBodies, setNetworkDown } = await setupChatMocks(
+		page,
+		server,
+		() => "success",
+	);
+	await page.goto("/chat/conv-1");
+	await expect(
+		page.getByRole("heading", { name: "How can I help?" }),
+	).toBeVisible();
+
+	// Simulate a lost network at the API boundary (chat + sync abort).
+	setNetworkDown(true);
+	const input = page.getByPlaceholder("Message HIMAL AI");
+	await input.fill("queued while offline");
+	await input.press("Enter");
+
+	// Optimistic bubble stays, flagged Queued; composer note explains.
+	await expect(page.getByText("queued while offline")).toBeVisible();
+	await expect(page.getByTestId("queued-chip")).toBeVisible();
+	await expect(page.getByTestId("queued-chip")).toHaveText("Queued");
+	await expect(page.getByRole("status")).toContainText(
+		"Queued — will send when online",
+	);
+
+	// Reconnect: restore routes and fire the window online event; the
+	// AppShell listener must flush the outbox without any other action.
+	setNetworkDown(false);
+	await page.evaluate(() => window.dispatchEvent(new Event("online")));
+
+	await expect.poll(() =>
+		pushBodies.some((b) => (b.upserts?.messages?.length ?? 0) > 0),
+	).toBe(true);
+	await expect(page.getByTestId("queued-chip")).toBeHidden();
+	await expect(page.getByRole("status")).toBeHidden();
 });

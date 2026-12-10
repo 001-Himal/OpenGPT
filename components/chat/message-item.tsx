@@ -13,6 +13,7 @@ import {
 	BlockRenderer,
 	blocksToPlainText,
 } from "@/components/message-renderer/block-renderer";
+import { parseBlocksForMessage } from "@/lib/blocks";
 import { Button } from "@/components/ui/button";
 import { useChatStore } from "@/stores/chat-store";
 import type { Message as MessageType } from "@/types/index";
@@ -34,12 +35,18 @@ export interface MessageItemProps {
 export function MessageItem({ message, isStreamingLast }: MessageItemProps) {
 	const editUserMessage = useChatStore((s) => s.editUserMessage);
 	const regenerate = useChatStore((s) => s.regenerate);
+	const queuedIds = useChatStore((s) => s.queuedIds);
+	// Single render choke point: persisted blocks are validated here
+	// (parseBlocks semantics) before BlockRenderer/copy/edit ever see
+	// them, so a malformed stored payload can never crash the thread.
+	const safeBlocks = parseBlocksForMessage(message.blocks);
 	const [copied, setCopied] = useState(false);
 	const [editing, setEditing] = useState(false);
 	const [draft, setDraft] = useState("");
 	const copiedTimer = useRef<number | undefined>(undefined);
 
 	const isUser = message.role === "user";
+	const isQueued = isUser && queuedIds.includes(message.id);
 
 	useEffect(() => {
 		return () => {
@@ -52,7 +59,7 @@ export function MessageItem({ message, isStreamingLast }: MessageItemProps) {
 	const handleCopy = async () => {
 		try {
 			await navigator.clipboard.writeText(
-				blocksToPlainText(message.blocks),
+				blocksToPlainText(safeBlocks),
 			);
 		} catch {
 			return;
@@ -65,7 +72,7 @@ export function MessageItem({ message, isStreamingLast }: MessageItemProps) {
 	};
 
 	const startEdit = () => {
-		setDraft(blocksToPlainText(message.blocks));
+		setDraft(blocksToPlainText(safeBlocks));
 		setEditing(true);
 	};
 
@@ -129,8 +136,17 @@ export function MessageItem({ message, isStreamingLast }: MessageItemProps) {
 				) : (
 					<>
 						<MessageContent className="ml-auto max-w-[75%] rounded-3xl bg-muted px-4 py-2.5 text-foreground sm:max-w-[70%] sm:px-5">
-							<BlockRenderer blocks={message.blocks} />
+							<BlockRenderer blocks={safeBlocks} />
 						</MessageContent>
+						{isQueued ? (
+							<span
+								data-testid="queued-chip"
+								aria-label="Queued"
+								className="mt-1 inline-flex items-center rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground"
+							>
+								Queued
+							</span>
+						) : null}
 						<MessageActions
 							className={cn(
 								"mt-1 justify-end transition-opacity",
@@ -161,7 +177,7 @@ export function MessageItem({ message, isStreamingLast }: MessageItemProps) {
 			className="flex-col items-start"
 		>
 			<MessageContent className="w-full max-w-3xl">
-				<BlockRenderer blocks={message.blocks} />
+				<BlockRenderer blocks={safeBlocks} />
 			</MessageContent>
 			{isStreamingLast ? null : (
 				<MessageActions className="mt-1">

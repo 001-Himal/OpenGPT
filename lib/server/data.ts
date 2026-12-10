@@ -26,7 +26,7 @@ import {
 
 /**
  * Data-management server core (Task 10 brief): full export, dedupe
- * import, and hard wipe of one user's app data, plus the settings
+ * import, and soft (tombstone) wipe of one user's app data, plus the settings
  * read/upsert behind GET/PATCH /api/settings. Every function takes the
  * session `userId` only — client-supplied userIds are never trusted.
  * Auth `user`/`session`/`account` rows are never touched by wipe.
@@ -257,10 +257,19 @@ export async function exportUserData(
 		.where(and(eq(userSettings.id, userId), isNull(userSettings.deletedAt)))
 		.limit(1);
 
+	// Export defense (final-review fix): never export a message whose
+	// conversation is not in the live exported set — orphan rows
+	// (e.g. pre-cascade leftovers) would FK-throw a fresh import and
+	// roll the whole restore back.
+	const liveConversationIds = new Set(conversationRows.map((row) => row.id));
+	const liveMessageRows = messageRows.filter((row) =>
+		liveConversationIds.has(row.conversationId),
+	);
+
 	return buildExportBundle({
 		projects: projectRows.map((row) => projectToClient(row)),
 		conversations: conversationRows.map((row) => conversationToClient(row)),
-		messages: messageRows.map((row) => messageToClient(row)),
+		messages: liveMessageRows.map((row) => messageToClient(row)),
 		memories: memoryRows as unknown[],
 		attachments: attachmentRows as unknown[],
 		settings: settingsRows[0] ? settingsToClient(settingsRows[0]) : null,
@@ -486,59 +495,130 @@ export async function importUserData(
 	});
 }
 
+type WipeTable =
+	| typeof conversations
+	| typeof messages
+	| typeof projects
+	| typeof memories
+	| typeof memorySources
+	| typeof attachments
+	| typeof providerConfigs;
+
 /**
- * Hard-delete every app-data row owned by `userId` (FK-safe child-first
- * order) in one transaction and return per-table deleted counts.
+ * Tombstone every LIVE row of one owned table in the wipe tx:
+ * deleted_at = updated_at = max(now, updated_at+1) (monotonic so pull
+ * watermarks always pass it), version++. Already-tombstoned rows are
+ * left untouched and uncounted. Returns rows tombstoned.
+ */
+async function tombstoneTable(
+	tx: DbLike,
+	table: WipeTable,
+	userId: string,
+	now: number,
+): Promise<number> {
+	const rows = await tx
+		.select({
+			id: table.id,
+			version: table.version,
+			updatedAt: table.updatedAt,
+		})
+		.from(table)
+		.where(and(eq(table.userId, userId), isNull(table.deletedAt)));
+	for (const row of rows) {
+		const ts = Math.max(now, row.updatedAt + 1);
+		await tx
+			.update(table)
+			.set({
+				deletedAt: ts,
+				version: row.version + 1,
+				updatedAt: ts,
+			} as never)
+			.where(
+				and(
+					eq(table.id, row.id),
+					eq(table.userId, userId),
+					isNull(table.deletedAt),
+				),
+			);
+	}
+	return rows.length;
+}
+
+/**
+ * SOFT-delete (tombstone) every app-data row owned by `userId` in one
+ * transaction and return per-table tombstoned counts (live rows only).
  * Auth user/session rows are KEPT.
+ *
+ * Final-review fix (supersedes the Task 10 hard delete): hard-deleted
+ * ids let a stale second device resurrect wiped data — its push
+ * re-inserts absent ids at version 1 and pull never prunes them.
+ * Tombstones instead CAS-conflict stale pushes (baseVersion mismatch
+ * vs the bumped version) and the server-wins tombstone overwrites
+ * stale caches on pull. Trade-off: wiped ids stay reserved as
+ * tombstones, so the same ids cannot be re-imported under a different
+ * user (global-PK dedupe) — accepted tombstone semantics.
  */
 export async function wipeUserData(
 	db: DbLike,
 	userId: string,
 ): Promise<WipeCounts> {
 	return inTransaction(db, async (tx) => {
-		// FK-safe child-first order: sources/attachments reference
-		// memories, conversations and messages; messages reference
-		// conversations; memories/conversations reference projects.
-		const memorySourcesRows = await tx
-			.delete(memorySources)
-			.where(eq(memorySources.userId, userId))
-			.returning();
-		const attachmentsRows = await tx
-			.delete(attachments)
-			.where(eq(attachments.userId, userId))
-			.returning();
-		const messagesRows = await tx
-			.delete(messages)
-			.where(eq(messages.userId, userId))
-			.returning();
-		const memoriesRows = await tx
-			.delete(memories)
-			.where(eq(memories.userId, userId))
-			.returning();
-		const conversationsRows = await tx
-			.delete(conversations)
-			.where(eq(conversations.userId, userId))
-			.returning();
-		const projectsRows = await tx
-			.delete(projects)
-			.where(eq(projects.userId, userId))
-			.returning();
-		const settingsRows = await tx
-			.delete(userSettings)
-			.where(eq(userSettings.id, userId))
-			.returning();
-		const providerConfigsRows = await tx
-			.delete(providerConfigs)
-			.where(eq(providerConfigs.userId, userId))
-			.returning();
+		const now = Date.now();
+		const memorySourcesCount = await tombstoneTable(
+			tx,
+			memorySources,
+			userId,
+			now,
+		);
+		const attachmentsCount = await tombstoneTable(
+			tx,
+			attachments,
+			userId,
+			now,
+		);
+		const messagesCount = await tombstoneTable(tx, messages, userId, now);
+		const memoriesCount = await tombstoneTable(tx, memories, userId, now);
+		const conversationsCount = await tombstoneTable(
+			tx,
+			conversations,
+			userId,
+			now,
+		);
+		const projectsCount = await tombstoneTable(tx, projects, userId, now);
+		const providerConfigsCount = await tombstoneTable(
+			tx,
+			providerConfigs,
+			userId,
+			now,
+		);
 
-		const memorySourcesCount = memorySourcesRows.length;
-		const attachmentsCount = attachmentsRows.length;
-		const messagesCount = messagesRows.length;
-		const memoriesCount = memoriesRows.length;
-		const conversationsCount = conversationsRows.length;
-		const projectsCount = projectsRows.length;
-		const providerConfigsCount = providerConfigsRows.length;
+		// Settings: singleton row keyed by the user id itself.
+		const settingsRows = await tx
+			.select({
+				id: userSettings.id,
+				version: userSettings.version,
+				updatedAt: userSettings.updatedAt,
+			})
+			.from(userSettings)
+			.where(
+				and(eq(userSettings.id, userId), isNull(userSettings.deletedAt)),
+			);
+		for (const row of settingsRows) {
+			const ts = Math.max(now, row.updatedAt + 1);
+			await tx
+				.update(userSettings)
+				.set({
+					deletedAt: ts,
+					version: row.version + 1,
+					updatedAt: ts,
+				})
+				.where(
+					and(
+						eq(userSettings.id, userId),
+						isNull(userSettings.deletedAt),
+					),
+				);
+		}
 
 		return {
 			messages: messagesCount,
@@ -552,3 +632,4 @@ export async function wipeUserData(
 		};
 	});
 }
+

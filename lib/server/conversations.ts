@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { listAllModels } from "../providers/index";
 import type { DbLike } from "./db/index";
-import { conversations, userSettings } from "./db/schema";
+import { conversations, messages, userSettings } from "./db/schema";
 import { conversationToClient } from "../sync/protocol";
 import type { Conversation } from "../../types/index";
 
@@ -70,7 +70,7 @@ export async function isConversationModelEnabled(
 	const rows = await db
 		.select({ paidModelsEnabled: userSettings.paidModelsEnabled })
 		.from(userSettings)
-		.where(eq(userSettings.id, userId))
+		.where(and(eq(userSettings.id, userId), isNull(userSettings.deletedAt)))
 		.limit(1);
 	const paidEnabled = rows[0]?.paidModelsEnabled ?? false;
 	return listAllModels({ paidEnabled }).some(
@@ -188,6 +188,21 @@ export async function patchConversation(
 	return conversationToClient({ ...existing, ...set });
 }
 
+type TransactionalDb = {
+	transaction?: <T>(cb: (tx: DbLike) => Promise<T>) => Promise<T>;
+};
+
+function inTransaction<T>(
+	db: DbLike,
+	work: (tx: DbLike) => Promise<T>,
+): Promise<T> {
+	const transactional = db as unknown as TransactionalDb;
+	if (typeof transactional.transaction === "function") {
+		return transactional.transaction((tx) => work(tx));
+	}
+	return work(db);
+}
+
 export async function deleteConversation(
 	db: DbLike,
 	userId: string,
@@ -198,15 +213,49 @@ export async function deleteConversation(
 
 	const now = nextUpdatedAt(existing.updatedAt);
 	const version = existing.version + 1;
-	await db
-		.update(conversations)
-		.set({ deletedAt: now, version, updatedAt: now })
-		.where(
-			and(
-				eq(conversations.id, id),
-				eq(conversations.userId, userId),
-				isNull(conversations.deletedAt),
-			),
-		);
+	// prd.md §6 cascade invariant (final-review fix): deleting a
+	// conversation tombstones its live messages in the SAME
+	// transaction (deleted_at=now, version++, monotonic updated_at),
+	// so export can never carry orphan messages and other devices
+	// pull the message tombstones too.
+	await inTransaction(db, async (tx) => {
+		await tx
+			.update(conversations)
+			.set({ deletedAt: now, version, updatedAt: now })
+			.where(
+				and(
+					eq(conversations.id, id),
+					eq(conversations.userId, userId),
+					isNull(conversations.deletedAt),
+				),
+			);
+		const liveMessages = await tx
+			.select({
+				id: messages.id,
+				version: messages.version,
+				updatedAt: messages.updatedAt,
+			})
+			.from(messages)
+			.where(
+				and(
+					eq(messages.conversationId, id),
+					eq(messages.userId, userId),
+					isNull(messages.deletedAt),
+				),
+			);
+		for (const row of liveMessages) {
+			const ts = Math.max(now, row.updatedAt + 1);
+			await tx
+				.update(messages)
+				.set({ deletedAt: ts, version: row.version + 1, updatedAt: ts })
+				.where(
+					and(
+						eq(messages.id, row.id),
+						eq(messages.userId, userId),
+						isNull(messages.deletedAt),
+					),
+				);
+		}
+	});
 	return { id, version };
 }

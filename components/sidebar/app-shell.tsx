@@ -6,6 +6,7 @@ import { Menu, SquarePen } from "lucide-react";
 
 import { useViewportMode } from "@/hooks/use-viewport-mode";
 import { usePwaStandalone } from "@/hooks/use-pwa-standalone";
+import { applyTheme } from "@/lib/theme";
 import { useAuthStore } from "@/stores/auth-store";
 import { useChatStore } from "@/stores/chat-store";
 import { useSettingsStore } from "@/stores/settings-store";
@@ -37,6 +38,7 @@ export function AppShell({
 	const mode = useViewportMode();
 	const standalone = usePwaStandalone();
 	const userId = useAuthStore((s) => s.user?.id);
+	const theme = useSettingsStore((s) => s.settings?.theme);
 	const loadConversations = useChatStore((s) => s.loadConversations);
 	const createConversation = useChatStore((s) => s.createConversation);
 	const loadSettings = useSettingsStore((s) => s.load);
@@ -100,6 +102,40 @@ export function AppShell({
 		void loadConversations();
 		void loadSettings(userId);
 	}, [userId, loadConversations, loadSettings]);
+
+	// Reconnect flush (Issue 4): coming back online / to the foreground
+	// pushes the outbox (incl. queued offline messages) and re-pulls.
+	useEffect(() => {
+		if (!userId) return;
+		const flush = () => {
+			void useChatStore.getState().syncNow();
+		};
+		const onVisibilityChange = () => {
+			if (document.visibilityState === "visible") flush();
+		};
+		window.addEventListener("online", flush);
+		document.addEventListener("visibilitychange", onVisibilityChange);
+		return () => {
+			window.removeEventListener("online", flush);
+			document.removeEventListener("visibilitychange", onVisibilityChange);
+		};
+	}, [userId]);
+
+	// Theme subscription (M2): apply the settings theme everywhere, not
+	// only on the Settings page. The class check guards re-apply loops
+	// (applyTheme is idempotent, but avoid redundant localStorage writes).
+	useEffect(() => {
+		if (!theme) return;
+		const root = document.documentElement;
+		const alreadyApplied =
+			theme === "dark"
+				? root.classList.contains("dark")
+				: theme === "light"
+					? root.classList.contains("light")
+					: !root.classList.contains("dark") &&
+						!root.classList.contains("light");
+		if (!alreadyApplied) applyTheme(theme);
+	}, [theme]);
 
 	return (
 		<div

@@ -5,8 +5,9 @@ import { wipeUserData } from "@/lib/server/data";
 export const runtime = "nodejs";
 
 /**
- * POST /api/data/wipe — hard-delete all of the caller's app data in one
- * transaction (auth rows kept) -> { ok: true, counts }.
+ * POST /api/data/wipe — tombstone (soft-delete) all of the caller's
+ * app data in one transaction (auth rows kept) -> { ok: true, counts }.
+ * Tombstones (not hard deletes) stop stale devices resurrecting data.
  */
 
 // Cached app DB (created lazily; `next build` must stay green with no env).

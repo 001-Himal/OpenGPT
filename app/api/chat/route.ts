@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 
 import { and, desc, eq, isNull } from "drizzle-orm";
 
-import type { ContentBlock } from "@/lib/blocks";
+import { parseBlocksForMessage } from "@/lib/blocks";
+import {
+	assembleContext,
+	budgetTokensForContextWindow,
+} from "@/lib/context/assemble";
+import { settingsToClient, type ClientSettings } from "@/lib/sync/protocol";
 import {
 	getAdapter,
 	listAllModels,
@@ -14,7 +19,7 @@ import {
 } from "@/lib/providers/index";
 import { isConversationModelEnabled } from "@/lib/server/conversations";
 import { createDb, type AppDb } from "@/lib/server/db/index";
-import { conversations, messages } from "@/lib/server/db/schema";
+import { conversations, messages, userSettings } from "@/lib/server/db/schema";
 import { requireUser, UnauthorizedError } from "@/lib/server/session";
 import {
 	persistAssistantMessage,
@@ -27,8 +32,9 @@ export const runtime = "nodejs";
  * POST /api/chat — provider-independent streaming chat (Task 4 brief).
  *
  * Flow: session auth (body userId NEVER trusted) → Zod validation →
- * conversation ownership check (404) → insert USER row first → load latest
- * ≤50 messages as context → stream provider events as SSE
+ * conversation ownership check (404) → insert USER row first → assemble
+ * context (settings + conversation system hierarchy, 75%-of-window
+ * budget) → stream provider events as SSE
  * (`data: <json>\n\n`) → persist the ASSISTANT row (partial text included,
  * `stopped` on abort) before closing the stream.
  *
@@ -55,9 +61,6 @@ function getDb(): AppDb | null {
 	return cachedDb;
 }
 
-// Task 6 context assembler replaces this placeholder properly.
-const SYSTEM_PROMPT = "You are HIMAL AI, a helpful assistant.";
-
 const FALLBACK_CODES = new Set([
 	"rate_limited",
 	"provider_error",
@@ -66,17 +69,6 @@ const FALLBACK_CODES = new Set([
 
 function invalidRequest(): Response {
 	return Response.json({ error: "invalid_request" }, { status: 400 });
-}
-
-/** Simple text extraction: text/markdown/code blocks joined by \n. */
-function blocksToText(blocks: ContentBlock[]): string {
-	const parts: string[] = [];
-	for (const block of blocks) {
-		if (block.type === "text") parts.push(block.text);
-		else if (block.type === "markdown") parts.push(block.markdown);
-		else if (block.type === "code") parts.push(block.code);
-	}
-	return parts.join("\n");
 }
 
 /** Next free+configured model (≠ excludeModelId), same provider first. */
@@ -146,7 +138,7 @@ export async function POST(req: Request): Promise<Response> {
 	}
 
 	const conversationRows = await db
-		.select({ id: conversations.id })
+		.select()
 		.from(conversations)
 		.where(
 			and(
@@ -159,6 +151,21 @@ export async function POST(req: Request): Promise<Response> {
 	if (conversationRows.length === 0) {
 		return Response.json({ error: "not_found" }, { status: 404 });
 	}
+	const conversationRow = conversationRows[0]!;
+
+	// Caller's live settings row for the assembler hierarchy (custom
+	// instructions) + paid flag for budget/profile lookups. Absent or
+	// tombstoned ⇒ null settings (assembler defaults), paid disabled.
+	const settingsRows = await db
+		.select()
+		.from(userSettings)
+		.where(
+			and(eq(userSettings.id, user.id), isNull(userSettings.deletedAt)),
+		)
+		.limit(1);
+	const settings: ClientSettings | null = settingsRows[0]
+		? settingsToClient(settingsRows[0])
+		: null;
 
 	// Insert the USER row first — before any provider call. R5 (Task 6):
 	// when the client supplied `clientMessageId` and a row with that id
@@ -211,9 +218,12 @@ export async function POST(req: Request): Promise<Response> {
 		console.error("chat route: failed to touch conversation counters", error);
 	}
 
-	// Context: latest ≤50 messages (incl. just-inserted), ordered asc.
+	// Context history: latest ≤50 messages (incl. just-inserted),
+	// ordered asc. Stored system/tool rows are excluded from history —
+	// the system prompt comes only from the assembler hierarchy and
+	// tool rows are never prompt content in Phase 1.
 	const recentDesc = await db
-		.select({ role: messages.role, blocks: messages.blocks })
+		.select()
 		.from(messages)
 		.where(
 			and(
@@ -224,16 +234,75 @@ export async function POST(req: Request): Promise<Response> {
 		)
 		.orderBy(desc(messages.createdAt))
 		.limit(50);
-	const recent = [...recentDesc].reverse();
+	const recentHistory = [...recentDesc]
+		.reverse()
+		.filter((row) => row.role !== "system" && row.role !== "tool")
+		.map((row) => ({
+			id: row.id,
+			userId: row.userId,
+			conversationId: row.conversationId,
+			role: row.role,
+			// Stored blocks are untrusted at this boundary too: validate
+			// to safe text fallbacks before the assembler reads fields.
+			blocks: parseBlocksForMessage(row.blocks),
+			modelUsed: row.modelUsed,
+			usage: row.usage,
+			editedFromId: row.editedFromId,
+			attachments: row.attachments,
+			version: row.version,
+			createdAt: row.createdAt,
+			updatedAt: row.updatedAt,
+			deletedAt: row.deletedAt,
+		}));
 
-	const context: ChatMessageInput[] = [
-		{ role: "system", content: SYSTEM_PROMPT },
-	];
-	for (const row of recent) {
-		if (row.role !== "user" && row.role !== "assistant") continue;
-		const text = blocksToText(row.blocks);
-		if (text) context.push({ role: row.role, content: text });
-	}
+	/**
+	 * Assemble the provider messages for one attempt: budget is 75% of
+	 * the EFFECTIVE model's registry contextWindow (recomputed per
+	 * attempt, so a fallback model gets its own window). System comes
+	 * solely from the assembler hierarchy (app < settings custom <
+	 * conversation system in P1 — no project layer yet).
+	 */
+	const paidEnabled = settings?.paidModelsEnabled ?? false;
+	const buildContext = (
+		effectiveProviderId: string,
+		effectiveModelId: string,
+	): ChatMessageInput[] => {
+		const profile = listAllModels({ paidEnabled }).find(
+			(m) => m.providerId === effectiveProviderId && m.id === effectiveModelId,
+		);
+		const budgetTokens = budgetTokensForContextWindow(
+			profile?.contextWindow ?? 0,
+		);
+		const assembled = assembleContext({
+			conversation: {
+				id: conversationRow.id,
+				userId: conversationRow.userId,
+				title: conversationRow.title,
+				projectId: conversationRow.projectId,
+				providerId: conversationRow.providerId,
+				modelId: conversationRow.modelId,
+				systemInstruction: conversationRow.systemInstruction,
+				archivedAt: conversationRow.archivedAt,
+				pinned: conversationRow.pinned,
+				messageCount: conversationRow.messageCount,
+				lastMessageAt: conversationRow.lastMessageAt,
+				version: conversationRow.version,
+				createdAt: conversationRow.createdAt,
+				updatedAt: conversationRow.updatedAt,
+				deletedAt: conversationRow.deletedAt,
+			},
+			messages: recentHistory,
+			settings,
+			budgetTokens,
+		});
+		return [
+			{ role: "system" as const, content: assembled.system },
+			...assembled.messages.map((m) => ({
+				role: m.role === "assistant" ? ("assistant" as const) : ("user" as const),
+				content: m.content,
+			})),
+		];
+	};
 
 	const encoder = new TextEncoder();
 	let activeAdapter = adapter;
@@ -268,6 +337,9 @@ export async function POST(req: Request): Promise<Response> {
 						| Extract<StreamEvent, { type: "error" }>
 						| undefined;
 					let sawDelta = false;
+					// Recompute per attempt: a fallback model has its own
+					// context window, hence its own budget.
+					const context = buildContext(activeProviderId, activeModelId);
 
 					try {
 						for await (const event of activeAdapter.streamChat({

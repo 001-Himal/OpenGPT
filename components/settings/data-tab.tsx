@@ -17,7 +17,8 @@ import { Button } from "@/components/ui/button";
 /**
  * Data tab (Task 10): export (JSON / Markdown), import (validated
  * client-side first, then deduped server-side), and the two-step
- * danger-zone wipe (server hard-delete, Dexie cleared locally).
+ * danger-zone wipe (server tombstones every row so stale devices
+ * cannot resurrect it, Dexie cleared locally).
  */
 export function DataTab() {
 	const router = useRouter();
@@ -157,8 +158,10 @@ export function DataTab() {
 				setError("Could not delete your data. Please try again.");
 				return;
 			}
-			// Server data is gone; clear the local mirror (all tables +
-			// outbox + meta) so nothing stale resurrects it, then leave.
+			// Server rows are tombstoned (soft-deleted with bumped
+			// versions) so a stale second device's push CAS-conflicts
+			// instead of resurrecting them; clear the local mirror
+			// (all tables + outbox + meta) too, then leave.
 			await db.conversations.clear();
 			await db.messages.clear();
 			await db.projects.clear();

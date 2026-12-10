@@ -18,14 +18,19 @@ export default function SignUpPage() {
 		event.preventDefault();
 		setPending(true);
 		setError(null);
-		const { error } = await authClient.signUp.email({ email, password, name });
-		setPending(false);
-		if (error) {
-			setError(error.message ?? "Sign-up failed. Please try again.");
-			return;
+		try {
+			const { error } = await authClient.signUp.email({ email, password, name });
+			if (error) {
+				setError(error.message ?? "Sign-up failed. Please try again.");
+				return;
+			}
+			router.push("/");
+			router.refresh();
+		} catch {
+			setError("Sign-up failed. Please try again.");
+		} finally {
+			setPending(false);
 		}
-		router.push("/");
-		router.refresh();
 	}
 
 	return (

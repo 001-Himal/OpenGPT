@@ -94,7 +94,13 @@ describe("sync engine (two fake devices + PGlite server core)", () => {
 	let pgdb: ReturnType<typeof drizzle<typeof schema>>;
 	const devices: HimalDb[] = [];
 
+	const savedOpenRouterKey = process.env.OPENROUTER_API_KEY;
+
 	beforeAll(async () => {
+		// Final-review Issue 5: applyConversation model-validates against
+		// the registry; the fixtures use the free OpenRouter model, which
+		// is enabled only with a (fake) key configured at call time.
+		process.env.OPENROUTER_API_KEY = "fake-openrouter-key-for-test";
 		client = new PGlite();
 		pgdb = drizzle(client, { schema });
 		await migrate(pgdb, { migrationsFolder: "./drizzle" });
@@ -113,6 +119,8 @@ describe("sync engine (two fake devices + PGlite server core)", () => {
 	}, 30_000);
 
 	afterAll(async () => {
+		if (savedOpenRouterKey === undefined) delete process.env.OPENROUTER_API_KEY;
+		else process.env.OPENROUTER_API_KEY = savedOpenRouterKey;
 		await client.close();
 	});
 
@@ -602,5 +610,205 @@ describe("sync engine (two fake devices + PGlite server core)", () => {
 		expect(server.conversations[0]?.title).toBe("Edited after flush");
 		expect(server.conversations[0]?.version).toBe(2);
 		expect((await a.db.conversations.get("conv-e1"))?.version).toBe(2);
+	});
+
+	// --- Final-review fix wave -------------------------------------------
+
+	it("(11) model validation: paid-disabled change conflicts unchanged; enabled free applies; unchanged pair grandfathered", async () => {
+		const FREE = "meta-llama/llama-3.3-70b-instruct:free";
+		const FREE2 = "deepseek/deepseek-chat-v3-0324:free";
+		const PAID = "anthropic/claude-sonnet-4";
+		// No settings row => paid disabled. Insert with free pair applies.
+		const inserted = await applyPush(pgdb, USER_ID, {
+			upserts: {
+				conversations: [
+					makeConversation({ id: "conv-mv", projectId: null, modelId: FREE }),
+				],
+			},
+			deletes: [],
+		});
+		expect(inserted.conflicts).toEqual([]);
+		expect(inserted.applied).toEqual([
+			{ table: "conversations", id: "conv-mv", version: 1 },
+		]);
+
+		// Change to paid-disabled model -> conflict, row unchanged.
+		const toPaid = await applyPush(pgdb, USER_ID, {
+			upserts: {
+				conversations: [
+					{
+						...makeConversation({
+							id: "conv-mv",
+							projectId: null,
+							modelId: PAID,
+							title: "paid attempt",
+							version: 1,
+						}),
+						baseVersion: 1,
+					},
+				],
+			},
+			deletes: [],
+		});
+		expect(toPaid.applied).toEqual([]);
+		expect(toPaid.conflicts).toHaveLength(1);
+		expect(toPaid.conflicts[0]?.id).toBe("conv-mv");
+		let server = await fetchPull(pgdb, USER_ID, 0);
+		expect(server.conversations[0]?.modelId).toBe(FREE);
+		expect(server.conversations[0]?.title).toBe("Hello Himal");
+		expect(server.conversations[0]?.version).toBe(1);
+
+		// Change to another enabled free model -> applied.
+		const toFree2 = await applyPush(pgdb, USER_ID, {
+			upserts: {
+				conversations: [
+					{
+						...makeConversation({
+							id: "conv-mv",
+							projectId: null,
+							modelId: FREE2,
+							title: "free2",
+							version: 1,
+						}),
+						baseVersion: 1,
+					},
+				],
+			},
+			deletes: [],
+		});
+		expect(toFree2.conflicts).toEqual([]);
+		expect(toFree2.applied).toEqual([
+			{ table: "conversations", id: "conv-mv", version: 2 },
+		]);
+
+		// Insert directly with a paid-disabled pair -> conflict (null), no row.
+		const badInsert = await applyPush(pgdb, USER_ID, {
+			upserts: {
+				conversations: [
+					makeConversation({ id: "conv-bad", projectId: null, modelId: PAID }),
+				],
+			},
+			deletes: [],
+		});
+		expect(badInsert.applied).toEqual([]);
+		expect(badInsert.conflicts).toEqual([
+			{ table: "conversations", id: "conv-bad", serverRow: null },
+		]);
+
+		// Grandfather: row seeded (directly) on the paid pair; a title-only
+		// push with the UNCHANGED pair applies even though paid is disabled.
+		await pgdb.insert(schema.conversations).values({
+			id: "conv-old",
+			userId: USER_ID,
+			title: "Legacy",
+			projectId: null,
+			providerId: "openrouter",
+			modelId: PAID,
+			pinned: false,
+			messageCount: 3,
+			lastMessageAt: T0,
+			version: 1,
+			createdAt: T0,
+			updatedAt: T0,
+			deletedAt: null,
+		});
+		const grandfathered = await applyPush(pgdb, USER_ID, {
+			upserts: {
+				conversations: [
+					{
+						...makeConversation({
+							id: "conv-old",
+							projectId: null,
+							modelId: PAID,
+							title: "Legacy renamed",
+							version: 1,
+						}),
+						baseVersion: 1,
+					},
+				],
+			},
+			deletes: [],
+		});
+		expect(grandfathered.conflicts).toEqual([]);
+		expect(grandfathered.applied).toEqual([
+			{ table: "conversations", id: "conv-old", version: 2 },
+		]);
+		server = await fetchPull(pgdb, USER_ID, 0);
+		expect(
+			server.conversations.find((c) => c.id === "conv-old")?.title,
+		).toBe("Legacy renamed");
+	});
+
+	it("(12) counter preservation: update ignores client counters, insert keeps them (M3)", async () => {
+		const inserted = await applyPush(pgdb, USER_ID, {
+			upserts: {
+				conversations: [
+					makeConversation({
+						id: "conv-cnt",
+						projectId: null,
+						messageCount: 7,
+						lastMessageAt: T0 + 777,
+					}),
+				],
+			},
+			deletes: [],
+		});
+		expect(inserted.conflicts).toEqual([]);
+		let server = await fetchPull(pgdb, USER_ID, 0);
+		expect(server.conversations[0]?.messageCount).toBe(7);
+		expect(server.conversations[0]?.lastMessageAt).toBe(T0 + 777);
+
+		const updated = await applyPush(pgdb, USER_ID, {
+			upserts: {
+				conversations: [
+					{
+						...makeConversation({
+							id: "conv-cnt",
+							projectId: null,
+							title: "Counters attempt",
+							messageCount: 999,
+							lastMessageAt: T0 + 999999,
+							version: 1,
+						}),
+						baseVersion: 1,
+					},
+				],
+			},
+			deletes: [],
+		});
+		expect(updated.conflicts).toEqual([]);
+		server = await fetchPull(pgdb, USER_ID, 0);
+		expect(server.conversations[0]?.title).toBe("Counters attempt");
+		expect(server.conversations[0]?.messageCount).toBe(7);
+		expect(server.conversations[0]?.lastMessageAt).toBe(T0 + 777);
+	});
+
+	it("(13) delete cascade: conversation delete tombstones live messages; B pull purges cached messages", async () => {
+		const a = makeDevice("sync-device-a13");
+		const b = makeDevice("sync-device-b13");
+		const conv = makeConversation({ projectId: null });
+		const msg = makeMessage();
+		await a.db.conversations.put(conv);
+		await a.db.messages.put(msg);
+		await enqueue(a.db, "conversations", conv.id, "upsert", conv, 0);
+		await enqueue(a.db, "messages", msg.id, "upsert", msg, 0);
+		expect((await a.sync.flushOutbox()).ok).toBe(true);
+		await b.sync.pullNow();
+		expect(await b.db.messages.where("conversationId").equals("conv-1").toArray()).toHaveLength(1);
+
+		await a.db.conversations.delete("conv-1");
+		await enqueue(a.db, "conversations", "conv-1", "delete", { id: "conv-1", version: 1 }, 1);
+		const flushed = await a.sync.flushOutbox();
+		expect(flushed.ok).toBe(true);
+
+		const server = await fetchPull(pgdb, USER_ID, 0);
+		expect(server.conversations[0]?.deletedAt).not.toBeNull();
+		expect(server.messages).toHaveLength(1);
+		expect(server.messages[0]?.deletedAt).not.toBeNull();
+		expect(server.messages[0]?.version).toBe(2);
+
+		await b.sync.pullNow();
+		expect(await b.db.conversations.get("conv-1")).toBeUndefined();
+		expect(await b.db.messages.where("conversationId").equals("conv-1").toArray()).toEqual([]);
 	});
 });

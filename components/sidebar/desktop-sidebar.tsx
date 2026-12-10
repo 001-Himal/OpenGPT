@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import {
 	LogOut,
@@ -10,6 +11,7 @@ import {
 } from "lucide-react";
 
 import { useAuthStore } from "@/stores/auth-store";
+import { useChatStore } from "@/stores/chat-store";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,7 +40,8 @@ function accountInitial(email: string): string {
 /**
  * Shared sidebar body for the desktop static sidebar and the mobile
  * drawer (Task 7 brief): title, New chat, history list, account footer.
- * New chat just routes home this task (Task 9 wires real create).
+ * New chat creates a real conversation server-backed (Task 9) and
+ * navigates to it; failures surface as inline alert text under the button.
  */
 export function SidebarContent({
 	activeConversationId,
@@ -49,6 +52,8 @@ export function SidebarContent({
 	const router = useRouter();
 	const user = useAuthStore((s) => s.user);
 	const signOut = useAuthStore((s) => s.signOut);
+	const createConversation = useChatStore((s) => s.createConversation);
+	const [newChatError, setNewChatError] = useState<string | null>(null);
 	const email = user?.email ?? "";
 
 	async function handleSignOut(): Promise<void> {
@@ -57,9 +62,19 @@ export function SidebarContent({
 		router.replace("/sign-in");
 	}
 
-	function handleNewChat(): void {
-		onNavigate?.();
-		router.push("/");
+	async function handleNewChat(): Promise<void> {
+		setNewChatError(null);
+		try {
+			const conversation = await createConversation();
+			onNavigate?.();
+			router.push(`/chat/${conversation.id}`);
+		} catch (error) {
+			setNewChatError(
+				error instanceof Error && error.message === "no_model_configured"
+					? "No model configured. Add an API key in Settings."
+					: "Could not start a new chat. Please try again.",
+			);
+		}
 	}
 
 	const accountTrigger = collapsed ? (
@@ -123,7 +138,7 @@ export function SidebarContent({
 						size="icon"
 						aria-label="New chat"
 						title="New chat"
-						onClick={handleNewChat}
+						onClick={() => void handleNewChat()}
 						className="w-full"
 					>
 						<SquarePen />
@@ -132,13 +147,18 @@ export function SidebarContent({
 					<Button
 						type="button"
 						variant="ghost"
-						onClick={handleNewChat}
+						onClick={() => void handleNewChat()}
 						className="min-h-11 w-full justify-start font-normal"
 					>
 						<SquarePen />
 						New chat
 					</Button>
 				)}
+				{newChatError ? (
+					<p role="alert" className="px-1 pt-1 text-xs text-muted-foreground">
+						{newChatError}
+					</p>
+				) : null}
 			</div>
 
 			<ConversationList

@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 
+import { and, eq, isNull, sql } from "drizzle-orm";
+
 import type { DbLike } from "./db/index";
-import { messages } from "./db/schema";
+import { conversations, messages } from "./db/schema";
 import type { MessageUsage, ModelUsed } from "../../types/index";
 
 /**
@@ -77,6 +79,45 @@ export async function persistAssistantMessage(
 		});
 
 	return id;
+}
+
+/**
+ * Recompute a conversation's counters from its live messages (Task 9
+ * drive-by, Task 4 ruling): `messageCount` = count of non-deleted messages
+ * in the conversation owned by `userId`, `lastMessageAt` = max created_at.
+ * One scoped SQL UPDATE on `conversations` (subqueries correlate on the
+ * conversation id); a conversation owned by another user matches no row,
+ * so cross-user touches are no-ops. `version` is deliberately NOT bumped
+ * (counters are server-derived; bumping it would make the owner's next
+ * sync push conflict against its own chat), while `updatedAt` advances so
+ * the next sync pull propagates the fresh counters to clients.
+ */
+export async function touchConversationCounters(
+	db: DbLike,
+	userId: string,
+	conversationId: string,
+): Promise<void> {
+	const liveMessages = sql`messages.user_id = ${userId}
+		AND messages.deleted_at IS NULL`;
+	await db
+		.update(conversations)
+		.set({
+			messageCount: sql<number>`(SELECT COUNT(*)::int FROM messages
+				WHERE messages.conversation_id = ${conversations.id}
+				AND ${liveMessages})`,
+			lastMessageAt: sql<number>`(SELECT MAX(messages.created_at)
+				FROM messages
+				WHERE messages.conversation_id = ${conversations.id}
+				AND ${liveMessages})`,
+			updatedAt: Date.now(),
+		})
+		.where(
+			and(
+				eq(conversations.id, conversationId),
+				eq(conversations.userId, userId),
+				isNull(conversations.deletedAt),
+			),
+		);
 }
 
 /** Plan-named alias: recording usage is inseparable from persisting the row. */

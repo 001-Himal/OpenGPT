@@ -15,7 +15,10 @@ import {
 import { createDb, type AppDb } from "@/lib/server/db/index";
 import { conversations, messages } from "@/lib/server/db/schema";
 import { requireUser, UnauthorizedError } from "@/lib/server/session";
-import { persistAssistantMessage } from "@/lib/server/usage";
+import {
+	persistAssistantMessage,
+	touchConversationCounters,
+} from "@/lib/server/usage";
 
 export const runtime = "nodejs";
 
@@ -187,6 +190,15 @@ export async function POST(req: Request): Promise<Response> {
 		});
 	}
 
+	// Task 9 counters drive-by: keep messageCount/lastMessageAt in sync
+	// after the USER insert (and again after the assistant persist below).
+	// A counter failure must never fail the chat itself.
+	try {
+		await touchConversationCounters(db, user.id, conversationId);
+	} catch (error) {
+		console.error("chat route: failed to touch conversation counters", error);
+	}
+
 	// Context: latest ≤50 messages (incl. just-inserted), ordered asc.
 	const recentDesc = await db
 		.select({ role: messages.role, blocks: messages.blocks })
@@ -343,6 +355,16 @@ export async function POST(req: Request): Promise<Response> {
 							error,
 						);
 					}
+				}
+				// Task 9 counters (after assistant persist): recount incl.
+				// the assistant row just written; never blocks stream close.
+				try {
+					await touchConversationCounters(db, user.id, conversationId);
+				} catch (error) {
+					console.error(
+						"chat route: failed to touch conversation counters",
+						error,
+					);
 				}
 				if (pendingDone) {
 					emit({

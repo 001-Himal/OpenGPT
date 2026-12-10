@@ -6,6 +6,7 @@ import { useParams } from "next/navigation";
 import { AuthGuard } from "@/components/auth-guard";
 import { Composer } from "@/components/chat/composer";
 import { MessageList } from "@/components/chat/message-list";
+import { ModelSelector } from "@/components/chat/model-selector";
 import { AppShell } from "@/components/sidebar/app-shell";
 import { useChatStore } from "@/stores/chat-store";
 
@@ -24,7 +25,10 @@ export default function ChatPage() {
 
 	return (
 		<AuthGuard>
-			<AppShell activeConversationId={id}>
+			<AppShell
+				activeConversationId={id}
+				modelSlot={id ? <ModelSelector conversationId={id} /> : undefined}
+			>
 				<div className="flex h-full min-h-0 flex-1 flex-col">
 					<main
 						data-testid="thread-placeholder"

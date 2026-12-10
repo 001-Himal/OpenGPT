@@ -4,13 +4,17 @@ import { db } from "../lib/database/db";
 import {
 	cacheConversation,
 	cacheMessage,
+	deleteCachedConversation,
 	enqueueOutbox,
 	getCachedConversation,
 	listCachedConversations,
 	listCachedMessages,
 } from "../lib/database/index";
+import { fetchModels } from "../lib/models-client";
 import { syncNow } from "../lib/sync/client";
 import type { Conversation, Message } from "../types/index";
+import { useAuthStore } from "./auth-store";
+import { useSettingsStore } from "./settings-store";
 
 /**
  * Cache-first chat store (Task 6 brief, R5/R6/R7).
@@ -75,6 +79,77 @@ export interface ChatStoreState {
 		providerId: string,
 		modelId: string,
 	) => Promise<void>;
+	createConversation: (input?: {
+		title?: string;
+		providerId?: string;
+		modelId?: string;
+	}) => Promise<Conversation>;
+	renameConversation: (id: string, title: string) => Promise<void>;
+	archiveConversation: (id: string, archived: boolean) => Promise<void>;
+	deleteConversation: (id: string) => Promise<void>;
+}
+
+/**
+ * Resolve the (providerId, modelId) pair for a new conversation (Task 9):
+ * explicit input -> settings defaults (when loaded) -> first enabled free
+ * model -> first enabled model. Throws `Error("no_model_configured")`
+ * when nothing is enabled (UI surfaces this as inline alert text).
+ */
+async function resolveConversationModel(input?: {
+	providerId?: string;
+	modelId?: string;
+}): Promise<{ providerId: string; modelId: string }> {
+	const settings = useSettingsStore.getState().settings;
+	const providerId =
+		input?.providerId || settings?.defaultProviderId || undefined;
+	const modelId = input?.modelId || settings?.defaultModelId || undefined;
+	if (providerId && modelId) return { providerId, modelId };
+
+	let enabled: Awaited<ReturnType<typeof fetchModels>>["models"] = [];
+	try {
+		enabled = (await fetchModels()).models.filter((m) => m.enabled);
+	} catch {
+		enabled = [];
+	}
+	if (enabled.length === 0) throw new Error("no_model_configured");
+
+	const pick = (
+		list: typeof enabled,
+	): { providerId: string; id: string } | undefined =>
+		list.find((m) => m.isFree) ?? list[0];
+
+	if (providerId) {
+		const inProvider = pick(enabled.filter((m) => m.providerId === providerId));
+		if (inProvider) {
+			return { providerId: inProvider.providerId, modelId: inProvider.id };
+		}
+	}
+	if (modelId) {
+		const byId = enabled.find((m) => m.id === modelId);
+		if (byId) return { providerId: byId.providerId, modelId: byId.id };
+	}
+	const chosen = pick(enabled)!;
+	return { providerId: chosen.providerId, modelId: chosen.id };
+}
+
+/** Parse a full conversation row from a JSON body, or null when unusable. */
+async function parseConversationRow(
+	res: Response,
+): Promise<Conversation | null> {
+	try {
+		const data = (await res.json()) as Partial<Conversation>;
+		if (
+			typeof data.id === "string" &&
+			typeof data.title === "string" &&
+			typeof data.providerId === "string" &&
+			typeof data.modelId === "string"
+		) {
+			return data as Conversation;
+		}
+	} catch {
+		// fall through: caller keeps its optimistic row
+	}
+	return null;
 }
 
 // Module-level (not state) refs for the in-flight request, per brief.
@@ -510,6 +585,195 @@ export const useChatStore = create<ChatStoreState>()((set, get) => {
 			});
 			await syncNow();
 			set({ conversations: await listCachedConversations() });
+		},
+
+		createConversation: async (input) => {
+			const { providerId, modelId } =
+				await resolveConversationModel(input);
+			const title =
+				input?.title && input.title.trim() ? input.title : "New chat";
+
+			try {
+				const res = await fetch("/api/conversations", {
+					method: "POST",
+					credentials: "same-origin",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ title, providerId, modelId }),
+				});
+				if (!res.ok) throw new Error(`create failed (${res.status})`);
+				const row = await parseConversationRow(res);
+				if (!row) throw new Error("create failed (invalid response)");
+				await cacheConversation(row);
+				set((s) => ({
+					conversations: s.conversations.some((c) => c.id === row.id)
+						? s.conversations.map((c) => (c.id === row.id ? row : c))
+						: [row, ...s.conversations],
+				}));
+				return row;
+			} catch {
+				// Network/HTTP failure: client-uuid row, cached + queued as a
+				// canonical conversations upsert (baseVersion 0), then sync.
+				const now = Date.now();
+				const userId =
+					useAuthStore.getState().user?.id ??
+					useSettingsStore.getState().settings?.id ??
+					get().conversations[0]?.userId ??
+					"local";
+				const row: Conversation = {
+					id: uuid(),
+					userId,
+					title,
+					projectId: null,
+					providerId,
+					modelId,
+					systemInstruction: null,
+					archivedAt: null,
+					pinned: false,
+					messageCount: 0,
+					lastMessageAt: now,
+					version: 0,
+					createdAt: now,
+					updatedAt: now,
+					deletedAt: null,
+				};
+				await cacheConversation(row);
+				set((s) => ({
+					conversations: s.conversations.some((c) => c.id === row.id)
+						? s.conversations
+						: [row, ...s.conversations],
+				}));
+				await enqueueOutbox({
+					entity: "conversations",
+					entityId: row.id,
+					op: "upsert",
+					payload: row,
+					baseVersion: 0,
+				});
+				await syncNow();
+				return (await getCachedConversation(row.id)) ?? row;
+			}
+		},
+
+		renameConversation: async (id, title) => {
+			const prev =
+				get().conversations.find((c) => c.id === id) ??
+				(await getCachedConversation(id));
+			if (!prev) return;
+			const updated: Conversation = {
+				...prev,
+				title,
+				updatedAt: Date.now(),
+			};
+			await cacheConversation(updated);
+			set((s) => ({
+				conversations: s.conversations.some((c) => c.id === id)
+					? s.conversations.map((c) => (c.id === id ? updated : c))
+					: [...s.conversations, updated],
+			}));
+			try {
+				const res = await fetch(`/api/conversations/${id}`, {
+					method: "PATCH",
+					credentials: "same-origin",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ title }),
+				});
+				if (!res.ok) throw new Error(`rename failed (${res.status})`);
+				const row = await parseConversationRow(res);
+				if (row && row.id === id) {
+					await cacheConversation(row);
+					set((s) => ({
+						conversations: s.conversations.map((c) =>
+							c.id === id ? row : c,
+						),
+					}));
+				}
+			} catch {
+				await enqueueOutbox({
+					entity: "conversations",
+					entityId: id,
+					op: "upsert",
+					payload: updated,
+					baseVersion: prev.version,
+				});
+				await syncNow();
+				set({ conversations: await listCachedConversations() });
+			}
+		},
+
+		archiveConversation: async (id, archived) => {
+			const prev =
+				get().conversations.find((c) => c.id === id) ??
+				(await getCachedConversation(id));
+			if (!prev) return;
+			const now = Date.now();
+			const archivedAt = archived ? now : null;
+			const updated: Conversation = {
+				...prev,
+				archivedAt,
+				updatedAt: now,
+			};
+			await cacheConversation(updated);
+			set((s) => ({
+				conversations: s.conversations.some((c) => c.id === id)
+					? s.conversations.map((c) => (c.id === id ? updated : c))
+					: [...s.conversations, updated],
+			}));
+			try {
+				const res = await fetch(`/api/conversations/${id}`, {
+					method: "PATCH",
+					credentials: "same-origin",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ archivedAt }),
+				});
+				if (!res.ok) throw new Error(`archive failed (${res.status})`);
+				const row = await parseConversationRow(res);
+				if (row && row.id === id) {
+					await cacheConversation(row);
+					set((s) => ({
+						conversations: s.conversations.map((c) =>
+							c.id === id ? row : c,
+						),
+					}));
+				}
+			} catch {
+				await enqueueOutbox({
+					entity: "conversations",
+					entityId: id,
+					op: "upsert",
+					payload: updated,
+					baseVersion: prev.version,
+				});
+				await syncNow();
+				set({ conversations: await listCachedConversations() });
+			}
+		},
+
+		deleteConversation: async (id) => {
+			const prev =
+				get().conversations.find((c) => c.id === id) ??
+				(await getCachedConversation(id));
+			const baseVersion = prev?.version ?? 0;
+			await deleteCachedConversation(id);
+			set((s) => ({
+				conversations: s.conversations.filter((c) => c.id !== id),
+			}));
+			try {
+				const res = await fetch(`/api/conversations/${id}`, {
+					method: "DELETE",
+					credentials: "same-origin",
+				});
+				if (!res.ok) throw new Error(`delete failed (${res.status})`);
+			} catch {
+				await enqueueOutbox({
+					entity: "conversations",
+					entityId: id,
+					op: "delete",
+					payload: prev ?? { id, version: baseVersion },
+					baseVersion,
+				});
+				await syncNow();
+				set({ conversations: await listCachedConversations() });
+			}
 		},
 	};
 });

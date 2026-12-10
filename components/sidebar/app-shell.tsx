@@ -37,10 +37,31 @@ export function AppShell({
 	const standalone = usePwaStandalone();
 	const userId = useAuthStore((s) => s.user?.id);
 	const loadConversations = useChatStore((s) => s.loadConversations);
+	const createConversation = useChatStore((s) => s.createConversation);
 	const loadSettings = useSettingsStore((s) => s.load);
 
 	const [collapsed, setCollapsed] = useState(false);
 	const [drawerOpen, setDrawerOpen] = useState(false);
+	const [mobileNewChatError, setMobileNewChatError] = useState<string | null>(
+		null,
+	);
+
+	async function handleMobileNewChat(): Promise<void> {
+		setMobileNewChatError(null);
+		try {
+			const conversation = await createConversation();
+			router.push(`/chat/${conversation.id}`);
+		} catch (error) {
+			// No inline space on the mobile topbar: announce via a sr-only
+			// alert (the drawer's New chat button shows the same error
+			// inline) and stay on the current page.
+			setMobileNewChatError(
+				error instanceof Error && error.message === "no_model_configured"
+					? "No model configured. Add an API key in Settings."
+					: "Could not start a new chat. Please try again.",
+			);
+		}
+	}
 
 	useEffect(() => {
 		try {
@@ -127,10 +148,16 @@ export function AppShell({
 							variant="ghost"
 							size="icon"
 							aria-label="New chat"
-							onClick={() => router.push("/")}
+							title={mobileNewChatError ?? "New chat"}
+							onClick={() => void handleMobileNewChat()}
 						>
 							<SquarePen />
 						</Button>
+						{mobileNewChatError ? (
+							<span role="alert" className="sr-only">
+								{mobileNewChatError}
+							</span>
+						) : null}
 					</header>
 				)}
 

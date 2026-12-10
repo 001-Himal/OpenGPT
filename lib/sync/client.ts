@@ -29,9 +29,12 @@ import type {
  * Standalone `flushOutbox(opts?)` / `pullNow(opts?)` / `syncNow(opts?)`
  * with the same shapes are exported too.
  *
- * Note: flushOutbox does NOT bump cached versions for applied rows (per
- * brief); run syncNow() (flush+pull) so pull refreshes cache versions
- * before the next edit derives its baseVersion.
+ * Note (fix round 1): on a successful flush, each applied row's cached
+ * `version` is bumped to the server version WHEN the cache row still
+ * matches the flushed payload snapshot (`version`+`updatedAt` equal) —
+ * so a standalone flush-then-edit deriving baseVersion from cache does
+ * not self-conflict. syncNow()'s pull still refreshes everything else
+ * (incl. server `updatedAt`).
  */
 
 export interface SyncClientOptions {
@@ -160,6 +163,76 @@ async function applyRowToCache(
 	}
 }
 
+/**
+ * Bump the cached version of an applied row to the server version, but
+ * ONLY when the cache row still matches the flushed payload snapshot
+ * (both `version` and `updatedAt` equal). An interim local edit changes
+ * those fields, so such rows are left alone for the next flush/pull.
+ * Absent-delete no-ops (version 0) never bump.
+ */
+async function bumpCachedVersion(
+	deviceDb: HimalDb,
+	appliedEntry: AppliedEntry,
+	snapshots: Map<string, Record<string, unknown>>,
+): Promise<void> {
+	if (appliedEntry.version <= 0) return;
+	const snapshot = snapshots.get(`${appliedEntry.table}:${appliedEntry.id}`);
+	if (!snapshot) return;
+	const snapshotVersion = snapshot.version;
+	const snapshotUpdatedAt = snapshot.updatedAt;
+	if (
+		typeof snapshotVersion !== "number" ||
+		typeof snapshotUpdatedAt !== "number"
+	) {
+		return;
+	}
+	const matches = (cached: { version: number; updatedAt: number }): boolean =>
+		cached.version === snapshotVersion &&
+		cached.updatedAt === snapshotUpdatedAt;
+	switch (appliedEntry.table) {
+		case "conversations": {
+			const cached = await deviceDb.conversations.get(appliedEntry.id);
+			if (cached && matches(cached)) {
+				await deviceDb.conversations.put({
+					...cached,
+					version: appliedEntry.version,
+				});
+			}
+			return;
+		}
+		case "messages": {
+			const cached = await deviceDb.messages.get(appliedEntry.id);
+			if (cached && matches(cached)) {
+				await deviceDb.messages.put({
+					...cached,
+					version: appliedEntry.version,
+				});
+			}
+			return;
+		}
+		case "projects": {
+			const cached = await deviceDb.projects.get(appliedEntry.id);
+			if (cached && matches(cached)) {
+				await deviceDb.projects.put({
+					...cached,
+					version: appliedEntry.version,
+				});
+			}
+			return;
+		}
+		case "settings": {
+			const cached = await deviceDb.settings.get(appliedEntry.id);
+			if (cached && matches(cached)) {
+				await deviceDb.settings.put({
+					...cached,
+					version: appliedEntry.version,
+				});
+			}
+			return;
+		}
+	}
+}
+
 async function readJsonSafe(res: Response): Promise<unknown> {
 	try {
 		if (typeof res.json === "function") return await res.json();
@@ -201,10 +274,17 @@ async function flushOutboxImpl(options?: SyncClientOptions): Promise<FlushResult
 		settings: null,
 	};
 	const deletes: DeleteOp[] = [];
+	// Flushed payload snapshots, keyed `${table}:${id}` — used after a
+	// successful push to bump cached versions only for rows the cache
+	// still matches (no interim local edit overwrote them meanwhile).
+	const snapshots = new Map<string, Record<string, unknown>>();
 
 	for (const entry of latestByKey.values()) {
 		const table = normalizeEntity(entry.entity);
 		if (!table) continue;
+		if (isRecord(entry.payload)) {
+			snapshots.set(`${table}:${entry.entityId}`, entry.payload);
+		}
 		if (entry.op === "delete") {
 			if (table === "settings") continue; // settings deletes not in protocol
 			deletes.push({
@@ -257,6 +337,12 @@ async function flushOutboxImpl(options?: SyncClientOptions): Promise<FlushResult
 	// entries enqueued during the fetch keep their (newer) seqs.
 	if (supportedSeqs.length > 0) {
 		await deviceDb.outbox.bulkDelete(supportedSeqs);
+	}
+
+	// Bump cached versions for applied rows the cache still matches the
+	// flushed snapshot for (before conflicts, which always win).
+	for (const appliedEntry of applied) {
+		await bumpCachedVersion(deviceDb, appliedEntry, snapshots);
 	}
 
 	// Server wins: overwrite cache with each conflict's server row.

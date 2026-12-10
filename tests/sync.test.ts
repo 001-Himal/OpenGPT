@@ -12,6 +12,7 @@ import { HimalDb } from "../lib/database/db";
 import type { Conversation, Message, Project, Settings } from "../types/index";
 
 const USER_ID = "user-1";
+const OTHER_USER_ID = "user-2";
 const T0 = 1_700_000_000_000;
 
 function makeProject(overrides: Partial<Project> = {}): Project {
@@ -97,11 +98,18 @@ describe("sync engine (two fake devices + PGlite server core)", () => {
 		client = new PGlite();
 		pgdb = drizzle(client, { schema });
 		await migrate(pgdb, { migrationsFolder: "./drizzle" });
-		await pgdb.insert(schema.user).values({
-			id: USER_ID,
-			name: "Owner",
-			email: "owner@example.com",
-		});
+		await pgdb.insert(schema.user).values([
+			{
+				id: USER_ID,
+				name: "Owner",
+				email: "owner@example.com",
+			},
+			{
+				id: OTHER_USER_ID,
+				name: "Other",
+				email: "other@example.com",
+			},
+		]);
 	}, 30_000);
 
 	afterAll(async () => {
@@ -390,5 +398,209 @@ describe("sync engine (two fake devices + PGlite server core)", () => {
 		const second = await b.sync.pullNow();
 		expect(second.ok).toBe(true);
 		if (second.ok) expect(second.settings).toBe(0);
+	});
+
+	// --- Fix round 1 ---------------------------------------------------------
+
+	it("(8) FK spoof: message -> another user's conversation/editedFromId conflicts, no write, no leak", async () => {
+		// Other user's project/conversation/message exist (FK would pass).
+		await pgdb.insert(schema.projects).values({
+			id: "proj-other",
+			userId: OTHER_USER_ID,
+			name: "Other project",
+			version: 1,
+			createdAt: T0,
+			updatedAt: T0,
+			deletedAt: null,
+		});
+		await pgdb.insert(schema.conversations).values({
+			id: "conv-other",
+			userId: OTHER_USER_ID,
+			title: "Other conversation",
+			projectId: null,
+			providerId: "openrouter",
+			modelId: "m",
+			version: 1,
+			createdAt: T0,
+			updatedAt: T0,
+			deletedAt: null,
+		});
+		await pgdb.insert(schema.messages).values({
+			id: "msg-other",
+			userId: OTHER_USER_ID,
+			conversationId: "conv-other",
+			role: "user",
+			blocks: [{ type: "text", text: "other" }],
+			version: 1,
+			createdAt: T0,
+			updatedAt: T0,
+			deletedAt: null,
+		});
+
+		// (a) Insert message pointing at the other user's conversation.
+		const spoofedConv = await applyPush(pgdb, USER_ID, {
+			upserts: {
+				messages: [
+					makeMessage({ id: "msg-spoof", conversationId: "conv-other" }),
+				],
+			},
+			deletes: [],
+		});
+		expect(spoofedConv.applied).toEqual([]);
+		expect(spoofedConv.conflicts).toEqual([
+			{ table: "messages", id: "msg-spoof", serverRow: null },
+		]);
+		expect((await fetchPull(pgdb, USER_ID, 0)).messages).toEqual([]);
+
+		// Own conversation inserts fine; spoofed editedFromId still rejected.
+		const ownConv = await applyPush(pgdb, USER_ID, {
+			upserts: {
+				conversations: [
+					makeConversation({ id: "conv-own", projectId: null, title: "Own" }),
+				],
+			},
+			deletes: [],
+		});
+		expect(ownConv.conflicts).toEqual([]);
+		expect(ownConv.applied).toHaveLength(1);
+
+		const spoofedEdit = await applyPush(pgdb, USER_ID, {
+			upserts: {
+				messages: [
+					makeMessage({
+						id: "msg-spoof-2",
+						conversationId: "conv-own",
+						editedFromId: "msg-other",
+					}),
+				],
+			},
+			deletes: [],
+		});
+		expect(spoofedEdit.applied).toEqual([]);
+		expect(spoofedEdit.conflicts).toEqual([
+			{ table: "messages", id: "msg-spoof-2", serverRow: null },
+		]);
+		expect((await fetchPull(pgdb, USER_ID, 0)).messages).toEqual([]);
+	});
+
+	it("(9) FK spoof: conversation.projectId -> another user's project conflicts (insert null row, update own row)", async () => {
+		await pgdb.insert(schema.projects).values({
+			id: "proj-other",
+			userId: OTHER_USER_ID,
+			name: "Other project",
+			version: 1,
+			createdAt: T0,
+			updatedAt: T0,
+			deletedAt: null,
+		});
+
+		// Insert path: conflict with null serverRow, nothing written.
+		const spoofedInsert = await applyPush(pgdb, USER_ID, {
+			upserts: {
+				conversations: [
+					makeConversation({
+						id: "conv-spoof",
+						projectId: "proj-other",
+						title: "Spoof",
+					}),
+				],
+			},
+			deletes: [],
+		});
+		expect(spoofedInsert.applied).toEqual([]);
+		expect(spoofedInsert.conflicts).toEqual([
+			{ table: "conversations", id: "conv-spoof", serverRow: null },
+		]);
+		expect((await fetchPull(pgdb, USER_ID, 0)).conversations).toEqual([]);
+
+		// Own conversation at v1, then update pointing at other's project:
+		// conflict carries the caller's OWN row, server row unchanged.
+		const inserted = await applyPush(pgdb, USER_ID, {
+			upserts: {
+				conversations: [
+					makeConversation({ id: "conv-own", projectId: null, title: "Own" }),
+				],
+			},
+			deletes: [],
+		});
+		expect(inserted.conflicts).toEqual([]);
+
+		const spoofedUpdate = await applyPush(pgdb, USER_ID, {
+			upserts: {
+				conversations: [
+					{
+						...makeConversation({
+							id: "conv-own",
+							projectId: "proj-other",
+							title: "Hijacked",
+							version: 1,
+						}),
+						baseVersion: 1,
+					},
+				],
+			},
+			deletes: [],
+		});
+		expect(spoofedUpdate.applied).toEqual([]);
+		expect(spoofedUpdate.conflicts).toHaveLength(1);
+		expect(spoofedUpdate.conflicts[0]?.table).toBe("conversations");
+		expect(
+			(spoofedUpdate.conflicts[0]?.serverRow as Conversation | undefined)
+				?.title,
+		).toBe("Own");
+
+		const server = await fetchPull(pgdb, USER_ID, 0);
+		expect(server.conversations).toHaveLength(1);
+		expect(server.conversations[0]?.title).toBe("Own");
+		expect(server.conversations[0]?.projectId).toBeNull();
+		expect(server.conversations[0]?.version).toBe(1);
+	});
+
+	it("(10) Flush-then-edit-from-cache: standalone flush bumps cached version, second edit applies (no self-conflict)", async () => {
+		const a = makeDevice("sync-device-a10");
+		const conv = makeConversation({ id: "conv-e1", projectId: null, version: 0 });
+		await a.db.conversations.put(conv);
+		await enqueue(a.db, "conversations", conv.id, "upsert", conv, 0);
+
+		const first = await a.sync.flushOutbox();
+		expect(first.ok).toBe(true);
+		if (first.ok) {
+			expect(first.applied).toEqual([
+				{ table: "conversations", id: "conv-e1", version: 1 },
+			]);
+			expect(first.conflicts).toEqual([]);
+		}
+		// Cache version must already be bumped by the standalone flush.
+		const cachedAfterFirst = await a.db.conversations.get("conv-e1");
+		expect(cachedAfterFirst?.version).toBe(1);
+
+		// Edit deriving baseVersion FROM CACHE (no pull in between).
+		const edited = {
+			...cachedAfterFirst!,
+			title: "Edited after flush",
+			updatedAt: T0 + 5000,
+		};
+		await a.db.conversations.put(edited);
+		await enqueue(
+			a.db,
+			"conversations",
+			"conv-e1",
+			"upsert",
+			edited,
+			cachedAfterFirst!.version,
+		);
+
+		const second = await a.sync.flushOutbox();
+		expect(second.ok).toBe(true);
+		if (second.ok) {
+			expect(second.applied).toEqual([
+				{ table: "conversations", id: "conv-e1", version: 2 },
+			]);
+			expect(second.conflicts).toEqual([]);
+		}
+		const server = await fetchPull(pgdb, USER_ID, 0);
+		expect(server.conversations[0]?.title).toBe("Edited after flush");
+		expect(server.conversations[0]?.version).toBe(2);
+		expect((await a.db.conversations.get("conv-e1"))?.version).toBe(2);
 	});
 });

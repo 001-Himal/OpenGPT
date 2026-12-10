@@ -19,6 +19,10 @@
 - Breakpoints locked: `<640` mobile-app, `640–1023` tablet, `1024–1279` compact desktop, `≥1280` full desktop; standalone-PWA detection for safe-area/chrome.
 - No model output as raw HTML; blocks Zod-validated (`lib/blocks.ts`); invalid ⇒ text fallback. UI never imports a provider SDK; only `lib/providers/*` does.
 - Dev machine 8 GB RAM: single `next dev`, no Docker; PGlite in tests instead of a local Postgres.
+- **Strictly single-user (owner-only):** server-side sign-up lock — after the first account exists, further sign-ups are rejected (auth hook checks existing user count). Owner-scoping queries stay (defense in depth), but there is exactly one user.
+- **Scope exclusions:** no LibreChat/LobeChat fork; no OpenHands/E2B/LangGraph/agents/background execution/separate agent servers/Docker. One Next.js app, one Neon DB.
+- **Chat-feel + generative-UI contract:** shell/renderer must feel like ChatGPT Web/app; Task 8 vendors **Vercel AI Elements** chat components themed accordingly. `openuI` blocks are schema-reserved in Task 2 and rendered by **OpenUI (`@openuidev/react-lang`, approved components only)** in Phase 3 — Phase 1 must not render model HTML/JS.
+- **Update policy:** `.github/dependabot.yml` (Task 11) opens grouped PRs only; upstream → tests → preview deploy → owner approval → production. No auto-merge/auto-deploy.
 
 ## Review Focus
 
@@ -78,9 +82,9 @@
 - Consumes: Task 2 (`user/session/account/verification` tables, `db` factory).
 - Produces (exact): `auth` Better Auth instance (email/password, Drizzle adapter on `users/session/account/verification`, secret/url from env); route handler `GET/POST` via `auth.handler`; `requireUser()` helper throwing/returning 401-shaped error for API use; sign-in/up pages (email+password, error display, link between them) — styling minimal via existing tokens (full polish Task 7).
 
-- [ ] **Step 1: Write failing tests** — sign-up creates user+session; scoped query isolation (reuse Task 2 seed).
+- [ ] **Step 1: Write failing tests** — sign-up creates user+session; **second sign-up is rejected once a user exists (single-owner lock)**; scoped query isolation (reuse Task 2 seed).
 - [ ] **Step 2: Run to verify fail.**
-- [ ] **Step 3: Implement** auth config + handler + pages + `requireUser()`. Baseline: if `DATABASE_URL` unset in dev, pages render setup notice ("set DATABASE_URL — see .env.example") instead of crashing.
+- [ ] **Step 3: Implement** auth config + handler + pages + `requireUser()` + **single-owner lock** (Better Auth `databaseHooks.user.create.before` — or the installed version's equivalent hook — throws/returns error when any user already exists; verify against installed better-auth major in `package.json`, Task 1 installed current majors). Baseline: if `DATABASE_URL` unset in dev, pages render setup notice ("set DATABASE_URL — see .env.example") instead of crashing.
 - [ ] **Step 4: Run to verify pass** + build.
 - [ ] **Step 5: Commit** — `feat: add Better Auth with owner-scoped sessions`
 
@@ -163,7 +167,7 @@
 
 - [ ] **Step 1: Write failing e2e** — streamed fixture markdown table+code renders; copy works; regenerate re-calls; 360px huge-table scrolls horizontally inside wrapper.
 - [ ] **Step 2: Run to verify fail.**
-- [ ] **Step 3: Implement** react-markdown+remark-gfm+rehype-sanitize, Shiki, KaTeX.
+- [ ] **Step 3: Implement** — vendor **Vercel AI Elements** chat components (install via the `ai-elements` registry/CLI into `components/ai-elements/`, or hand-copy equivalent components if CLI unavailable offline; adapt to installed `ai`/React majors) themed to feel like ChatGPT Web (message rows, composer pill, copy/edit actions); react-markdown+remark-gfm+rehype-sanitize for the Response/markdown path, Shiki, KaTeX. Build `message-list/composer` on AI Elements primitives rather than bespoke equivalents (YAGNI: no custom design system beyond ChatGPT-like theming).
 - [ ] **Step 4: Run to verify pass** desktop+mobile.
 - [ ] **Step 5: Commit** — `feat: add message renderer and composer`
 
@@ -203,7 +207,7 @@
 
 **Files:**
 - Modify: `public/manifest.webmanifest`, `app/layout.tsx` (metadata/icons/theme-color/`viewport-fit=cover`), `next.config.ts` (Serwist prod config)
-- Create: `docs/DEPLOY.md` (exact $0 provisioning steps: GitHub private repo → Vercel Hobby import → Neon project (pooled+direct URLs) → env vars → `drizzle-kit migrate` → Better Auth secret → install PWA; free-quota watch-outs; **no real deploy claimed without owner accounts**)
+- Create: `docs/DEPLOY.md` (exact $0 provisioning steps: GitHub private repo → Vercel Hobby import → Neon project (pooled+direct URLs) → env vars → `drizzle-kit migrate` → Better Auth secret → install PWA; free-quota watch-outs; **no real deploy claimed without owner accounts**), `.github/dependabot.yml` (npm + github-actions, weekly, grouped minor/patch PRs, **no auto-merge** — upstream → tests → preview → owner approval → production)
 
 **Interfaces:**
 - Consumes: Tasks 1–10. Produces: gate evidence in `docs/DEPLOY.md` checklist + commit body.

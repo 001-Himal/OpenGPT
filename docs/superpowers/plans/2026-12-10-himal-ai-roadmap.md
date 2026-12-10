@@ -9,7 +9,7 @@
 | Sub-plan | Deliverable | Gate |
 |---|---|---|
 | 2a Projects | Project CRUD, per-project instructions/files, project-filtered sidebar | Isolation test: project A context never leaks into B |
-| 2b Files + vision | PDF.js/Mammoth/SheetJS parsers, image pipeline, capability-gated attach (`prd.md` §11) | PDF + screenshot → vision model round-trip; per-file token cap enforced |
+| 2b Files + vision | PDF.js/Mammoth/SheetJS parsers, image pipeline, capability-gated attach (`prd.md` §11). **Docling evaluation note:** adopt only if deployment fits Vercel/$0/no-Docker; otherwise browser parsers remain default | PDF + screenshot → vision model round-trip; per-file token cap enforced; Docling go/no-go recorded |
 | 2c ChatGPT import | `prd.md` §13 parser over export zip/JSON, dedupe, attachment restore | Fixture export imports to identical titles/messages; re-import is idempotent |
 | 2dbare polish | Edit-branching UI, conversation MD export, custom-instructions precedence UI | §8.1 hierarchy visible/tested |
 
@@ -18,9 +18,9 @@
 | Sub-plan | Deliverable | Gate |
 |---|---|---|
 | 3a Brain DB | Nodes/edges/sources (profile/episodic/knowledge/project), SQLite-ready schema over Dexie interim | "Collecto" `prd.md` §10 example passes; memory survives provider switch |
-| 3b Retrieval | Structured + keyword + semantic (pluggable embeddings) + 1-hop graph, budget/dedupe/conflict rules | Budget test: retrieval never exceeds assembler cap; stale-vs-new conflict keeps provenance |
+| 3b Retrieval | Structured + keyword + semantic (pluggable embeddings) + 1-hop graph, budget/dedupe/conflict rules. **Mem0 spike first:** adopt only if it fits Neon-only/$0/no-separate-server + privacy §12; else custom retrieval. Graphiti later (Neon-compatible graph only, no extra server) | Budget test: retrieval never exceeds assembler cap; stale-vs-new conflict keeps provenance; Mem0 go/no-go recorded with evidence |
 | 3c Web + tools | Search provider adapter, `citation` blocks, tool registry (Zod), sandboxed code exec (separate security design first) | Cited answers render sources; tool args validated; sandbox escape tests |
-| 3d Rich blocks full | `chart` (Recharts) + allow-listed `interactive` blocks | Fuzz: malformed block props ⇒ text fallback, no crash/exec |
+| 3d Rich blocks full + OpenUI | `chart` (Recharts) + allow-listed `interactive` blocks + **OpenUI generative UI** (`@openuidev/react-lang`, `openuI` blocks, approved component library only, streaming render). CopilotKit stays deferred unless OpenUI insufficient | Fuzz: malformed OpenUI lang/props ⇒ text fallback, no arbitrary code exec; interactive chart/form demo streams into chat |
 
 ## Phase 4 — Personal AI workspace
 

@@ -12,9 +12,9 @@
 
 ## 1. What this is (and is not)
 
-**It is:** a personal ChatGPT alternative that runs as one responsive web app (installable PWA). Same codebase renders a ChatGPT-Web-style experience on desktop/tablet and a ChatGPT-mobile-app-style experience on phones. Conversations, files, memory, projects and settings live on the user's own device (IndexedDB). Intelligence is interchangeable: OpenRouter, DeepSeek, other OpenAI-compatible APIs, local models later.
+**It is:** a personal ChatGPT alternative that runs as one responsive web app (installable PWA). Same codebase renders a ChatGPT-Web-style experience on desktop/tablet and a ChatGPT-mobile-app-style experience on phones. **Strictly single-user (owner-only, at least for now):** one account ever — the point is to beat the ChatGPT subscription for everyday chat/brainstorming/coding/writing/research and to serve as the owner's knowledge base, with unlimited-feel chat saving (cloud-synced, storage-efficient; see honest quota note §4.2) and an experience that feels just like ChatGPT Web/app. Intelligence is interchangeable: free-tier OpenRouter/DeepSeek/OpenCode-compatible APIs, local models later. Build our own frontend/backend — **do not fork LibreChat/LobeChat** (deployment weight); borrow compatible components/engines only.
 
-**It is not:** an agentic framework, a multi-user SaaS, or a wrapper hard-coded to one model provider. The model is replaceable; HIMAL's data and intelligence infrastructure are not.
+**It is not:** an agentic framework, a multi-user SaaS, or a wrapper hard-coded to one model provider. The model is replaceable; HIMAL's data and intelligence infrastructure are not. Explicitly excluded (owner decision 2026-12-10): OpenHands, E2B coding environments, LangGraph/multi-agent orchestration, autonomous computer-use agents, background task execution, separate agent servers, Docker-based infrastructure.
 
 ### Core value proposition
 
@@ -33,7 +33,7 @@ The owner can daily-drive HIMAL instead of ChatGPT for chat/coding/writing: inst
 
 ### Non-goals (for Phase 1; some may never be goals)
 
-- Multi-user accounts, sharing, collaboration, billing/subscriptions.
+- Multi-user accounts, sharing, collaboration, billing/subscriptions. **Single-owner lock:** after the first account is created, further sign-ups are rejected (enforced server-side in auth hooks) — revisit only by explicit owner decision.
 - Server-side chat storage or cross-device sync (Phase 4+ candidate, opt-in only).
 - Arbitrary HTML/JSX from models (security — see §9 rich UI protocol).
 - Training/fine-tuning, agent swarms, autonomous long-running agents.
@@ -136,7 +136,9 @@ Priority = phase introduced. P1 = Phase 1 foundation, P2 = experience, P3 = inte
 
 ### 4.2 Strict $0 budget (decided 2026-12-10)
 
-Target **$0/month**: Vercel Hobby (personal/non-commercial only — revisit if ever commercial), Neon Free (~1 GB/project, ~100 CU-hours/mo), Cloudflare R2 free quota (10 GB, free egress), Better Auth self-hosted, GitHub Free, no paid domain (use `*.vercel.app`). AI inference has **no unlimited free tier**: use free-model quotas (OpenRouter `:free` etc.) + local Ollama later, with automatic fallback between free providers, per-provider usage logging, **no automatic paid fallback, no background AI calls, no spend without explicit opt-in**. Free hosting ≠ free AI — quotas are separate. All components must be replaceable without rewrite (exportable backups, provider adapters) so hitting a free-tier ceiling is a migration, not a death.
+Target **$0/month**: Vercel Hobby (personal/non-commercial only — revisit if ever commercial), Neon Free (~1 GB/project, ~100 CU-hours/mo), Cloudflare R2 free quota (10 GB, free egress), Better Auth self-hosted, GitHub Free, no paid domain (use `*.vercel.app`). AI inference has **no unlimited free tier**: use free-model quotas (OpenRouter `:free` etc.) + local Ollama later, with automatic fallback between free providers, per-provider usage logging, **no automatic paid fallback, no background AI calls, no spend without explicit opt-in**. Free hosting ≠ free AI — quotas are separate. All components must be replaceable without rewrite (exportable backups, provider adapters) so hitting a free-tier ceiling is a migration, not a death. On "limitless chat saving": be honest — Neon Free (~1 GB) is finite; the design goal is *unlimited-feel* via storage efficiency (compact `blocks` JSONB, no duplicated blobs, R2 for bytes), usage visibility in Settings, and one-click export/archive so a ceiling is managed, never a data loss.
+
+**Update policy:** maintained upstream packages only; Dependabot/Renovate opens grouped PRs; flow is **upstream → tests → Vercel preview deployment → owner approval → production**. Never auto-deploy upstream releases to production.
 
 ---
 
@@ -318,12 +320,15 @@ type ContentBlock =
   | { type: 'image'; src: string; alt?: string; caption?: string }
   | { type: 'file'; fileId: string; name: string }
   | { type: 'interactive'; component: 'counter'|'calculator'|'toggle-group'; props: Record<string, unknown> } // P3, allow-listed props only
+  | { type: 'openuI'; lang: string }                        // P3 core: OpenUI Lang via @openuidev/react-lang, rendered ONLY against our approved component library — model output can never execute arbitrary code/JSX
   | { type: 'citation'; url: string; title?: string; snippet?: string } // P3 web
   | { type: 'tool_call'; tool: string; args: unknown; callId: string }
   | { type: 'tool_result'; tool: string; callId: string; result: unknown; ok: boolean };
 ```
 
-Phase 1 ships: `text`, `markdown`, `code`, `table` (markdown tables). Others are schema-reserved so stored messages stay forward-compatible. A lightweight UI-description language (successor to raw blocks) is a P3+ research item — blocks are the stable contract beneath it.
+Phase 1 ships: `text`, `markdown`, `code`, `table` (markdown tables). Others are schema-reserved so stored messages stay forward-compatible.
+
+**Generative UI (owner decision 2026-12-10, core feature):** adopt **OpenUI** (`@openuidev/react-lang` renderer inside the Next.js app — no separate agent server) for streaming, model-generated interactive UI (charts, forms, tables, cards, tabs, dashboards, custom components from our design system) emitted as `openuI` blocks and rendered only through our approved component library. CopilotKit evaluated and **deferred/rejected for now** (its runtime/agent-server shape conflicts with the no-separate-servers exclusion); revisit only if OpenUI proves insufficient. **Chat UI components: Vercel AI Elements** (Conversation/Message/PromptInput-class components) inside the ChatGPT-feel shell — vendored, themed to match ChatGPT, not a fork of LibreChat/LobeChat.
 
 **Security:** no `dangerouslySetInnerHTML` for model output; markdown sanitised (rehype-sanitize); interactive props Zod-validated; links `rel="noopener"`; code never auto-executed (P3 code exec = sandboxed iframe/worker, separate design).
 
@@ -346,6 +351,8 @@ Four layers, one graph:
 
 **Capture:** explicit ("remember this") + user-reviewed suggestions (P3) — no silent surveillance. Memories editable/deletable in Brain UI; every memory shows its source.
 
+**Engine choice (P3, evaluate-first):** spike **Mem0** against our custom retrieval (§10 above) on the Collecto example + quote/cost/Docker footprint; adopt only if it fits Neon-only, $0, no-separate-server constraints (hosted Mem0 free tier must not send memory off-platform without explicit opt-in — privacy §12). **Graphiti: later** — only if a Neon-compatible graph approach (e.g. pgvector + relational edges, no extra graph-DB server) proves sufficient; no new infrastructure service for it.
+
 **UI (P3/P4):** centre visual graph, left expandable hierarchy, right detail pane, chat/voice docked bottom. Graph rendering via canvas/SVG with node cap + clustering (perf guardrail for 8 GB RAM).
 
 ---
@@ -355,8 +362,8 @@ Four layers, one graph:
 | Capability | Phase | Notes |
 |---|---|---|
 | Image upload → vision model | P2 | capability-gated; downscale/compress client-side; thumbnails in IndexedDB |
-| Docs PDF/DOCX/PPTX/XLSX/TXT/code | P2 | Parse locally where possible (PDF.js/Mammoth/SheetJS); inject as context with per-file token cap; originals stored locally |
-| Web search + citations | P3 | Provider-agnostic search API `OPEN:` (Tavily/Exa/Brave/custom); results → `citation` blocks |
+| Docs PDF/DOCX/PPTX/XLSX/TXT/code | P2 | Parse where possible in-browser (PDF.js/Mammoth/SheetJS); inject as context with per-file token cap; originals in R2. **Docling: evaluate** — Python/server-shaped, conflicts with Vercel-serverless/$0/no-Docker unless a hosted or local-dev-only deployment fits; default stays browser parsers |
+| Web search + citations | P3 | Provider-agnostic search API (Tavily/Exa/**Brave Search MCP optional** — only if it runs as a hosted/free endpoint without a separate always-on server we must babysit); results → `citation` blocks |
 | Tool calling + code exec | P3 | Tool registry with Zod schemas; code in sandbox (Pyodide/WebWorker or server) — separate security design before enabling |
 | Voice STT/TTS/live chat | P4 | Web Speech API first (free, on-device where supported); streaming STT provider later |
 | Local models | P4 | Ollama-compatible adapter behind same interface; `localhost` base URL |

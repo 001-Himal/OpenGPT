@@ -38,9 +38,14 @@ import {
  * are NOT counted in imported/skipped; memories/attachments in a bundle
  * are validated at parse time but not restored in Phase 1. Inserts run
  * in FK order (projects -> conversations -> messages) inside one
- * transaction, version=1, user_id forced to the session user, and
- * row timestamps preserved. Any DB error throws (the route maps it to
- * 500 import_failed and the transaction rolls back).
+ * transaction, version=1, user_id forced to the session user,
+ * `createdAt` preserved from the row, and `updatedAt` bumped to
+ * max(now, preserved) so pull (`updated_at > since`) reaches every
+ * device, importing and non-importing alike. FK targets must be owned
+ * by the importer at insert time (pre-existing own rows, or rows
+ * inserted earlier in this transaction from the bundle); any other
+ * reference throws and rolls the whole import back. Any DB error
+ * throws (the route maps it to 500 import_failed).
  */
 
 export interface ImportResult {
@@ -279,11 +284,51 @@ function preservedTime(value: number | undefined, fallback: number): number {
 }
 
 /**
+ * Imported `updatedAt`: never move backwards — max(now, preserved) —
+ * so rows land after every device's pull watermark (`updated_at >
+ * since`) instead of staying invisible on non-importing devices.
+ * `createdAt` stays preserved verbatim at the call sites.
+ */
+function importUpdatedAt(value: number | undefined, now: number): number {
+	return Math.max(now, preservedTime(value, now));
+}
+
+/** FK owner check inside the import tx: parent row exists AND is the importer's. */
+async function projectOwnedBy(
+	db: DbLike,
+	userId: string,
+	id: string,
+): Promise<boolean> {
+	const rows = await db
+		.select({ id: projects.id })
+		.from(projects)
+		.where(and(eq(projects.id, id), eq(projects.userId, userId)))
+		.limit(1);
+	return rows.length > 0;
+}
+
+async function conversationOwnedBy(
+	db: DbLike,
+	userId: string,
+	id: string,
+): Promise<boolean> {
+	const rows = await db
+		.select({ id: conversations.id })
+		.from(conversations)
+		.where(and(eq(conversations.id, id), eq(conversations.userId, userId)))
+		.limit(1);
+	return rows.length > 0;
+}
+
+/**
  * Import a validated bundle for `userId` in one transaction: insert
  * projects/conversations/messages whose ids are not already present
  * (skipped otherwise), force user_id to the session user, version=1,
- * timestamps preserved; upsert settings (insert, else update fields
- * with version++). Returns `{ imported, skipped }` over the three row
+ * `createdAt` preserved, `updatedAt` = max(now, preserved); upsert
+ * settings (insert, else update fields with version++). Conversation
+ * `projectId` and message `conversationId` must reference rows owned
+ * by the importer at insert time; otherwise the import throws and
+ * rolls back. Returns `{ imported, skipped }` over the three row
  * tables. Any DB error throws and rolls the whole import back.
  */
 export async function importUserData(
@@ -312,7 +357,7 @@ export async function importUserData(
 				color: item.color ?? null,
 				version: 1,
 				createdAt: preservedTime(item.createdAt, now),
-				updatedAt: preservedTime(item.updatedAt, now),
+				updatedAt: importUpdatedAt(item.updatedAt, now),
 				deletedAt: item.deletedAt ?? null,
 			});
 			imported += 1;
@@ -322,6 +367,18 @@ export async function importUserData(
 			if (await rowExists(tx, conversations, item.id)) {
 				skipped += 1;
 				continue;
+			}
+			// FKs are global: a claimed projectId must be the importer's
+			// own (pre-existing, or inserted above from this bundle).
+			// Anything else would link into another user's tree — throw
+			// so the whole import rolls back (route: import_failed).
+			if (
+				item.projectId != null &&
+				!(await projectOwnedBy(tx, userId, item.projectId))
+			) {
+				throw new Error(
+					"import_failed: conversation references a project not owned by the importer",
+				);
 			}
 			await tx.insert(conversations).values({
 				id: item.id,
@@ -337,7 +394,7 @@ export async function importUserData(
 				lastMessageAt: item.lastMessageAt ?? null,
 				version: 1,
 				createdAt: preservedTime(item.createdAt, now),
-				updatedAt: preservedTime(item.updatedAt, now),
+				updatedAt: importUpdatedAt(item.updatedAt, now),
 				deletedAt: item.deletedAt ?? null,
 			});
 			imported += 1;
@@ -347,6 +404,14 @@ export async function importUserData(
 			if (await rowExists(tx, messages, item.id)) {
 				skipped += 1;
 				continue;
+			}
+			// Same owner rule for the conversation FK: without it a
+			// crafted bundle could attach the importer's messages to
+			// another user's conversation (cascade-deleted on wipe).
+			if (!(await conversationOwnedBy(tx, userId, item.conversationId))) {
+				throw new Error(
+					"import_failed: message references a conversation not owned by the importer",
+				);
 			}
 			await tx.insert(messages).values({
 				id: item.id,
@@ -360,7 +425,7 @@ export async function importUserData(
 				attachments: (item.attachments ?? null) as never,
 				version: 1,
 				createdAt: preservedTime(item.createdAt, now),
-				updatedAt: preservedTime(item.updatedAt, now),
+				updatedAt: importUpdatedAt(item.updatedAt, now),
 				deletedAt: item.deletedAt ?? null,
 			});
 			imported += 1;
@@ -386,7 +451,7 @@ export async function importUserData(
 					paidModelsEnabled: incoming.paidModelsEnabled,
 					version: 1,
 					createdAt: preservedTime(incoming.createdAt, now),
-					updatedAt: preservedTime(incoming.updatedAt, now),
+					updatedAt: importUpdatedAt(incoming.updatedAt, now),
 					deletedAt: incoming.deletedAt ?? null,
 				});
 			} else {
@@ -411,7 +476,7 @@ export async function importUserData(
 							incoming.paidModelsEnabled ?? existing.paidModelsEnabled,
 						deletedAt: incoming.deletedAt ?? null,
 						version: existing.version + 1,
-						updatedAt: preservedTime(incoming.updatedAt, now),
+						updatedAt: importUpdatedAt(incoming.updatedAt, now),
 					})
 					.where(eq(userSettings.id, userId));
 			}

@@ -274,6 +274,8 @@ describe("server data core (export/import/wipe over PGlite)", () => {
 		)[0];
 		expect(bSettings?.theme).toBe("dark");
 		expect(bSettings?.customInstructions).toBe("be brief");
+		// Settings update also bumps updatedAt past the preserved value.
+		expect(bSettings?.updatedAt).toBeGreaterThan(T0);
 
 		// B's own pre-existing conversation untouched.
 		const bConv = (
@@ -365,7 +367,7 @@ describe("server data core (export/import/wipe over PGlite)", () => {
 		expect(users.map((u) => u.id).sort()).toEqual([USER_A, USER_B].sort());
 	});
 
-	it("importUserData accepts a hand-built bundle (fresh ids) and preserves timestamps", async () => {
+	it("importUserData accepts a hand-built bundle (fresh ids), preserves createdAt, bumps updatedAt to import time", async () => {
 		const bundle = buildExportBundle(
 			{
 				projects: [
@@ -424,7 +426,9 @@ describe("server data core (export/import/wipe over PGlite)", () => {
 			"2024-01-15T10:30:00.000Z",
 		);
 
+		const before = Date.now();
 		const result = await importUserData(pgdb, USER_B, bundle);
+		const after = Date.now();
 		expect(result).toEqual({ imported: 3, skipped: 0 });
 
 		const conv = (
@@ -435,7 +439,166 @@ describe("server data core (export/import/wipe over PGlite)", () => {
 		)[0];
 		expect(conv?.userId).toBe(USER_B);
 		expect(conv?.version).toBe(1);
+		// createdAt preserved verbatim; updatedAt bumped to import time
+		// (max(now, preserved)) so pull (updated_at > since) on every
+		// device — importing or not — receives the imported rows.
 		expect(conv?.createdAt).toBe(T0 + 7);
-		expect(conv?.updatedAt).toBe(T0 + 9);
+		expect(conv?.updatedAt).toBeGreaterThan(T0 + 9);
+		expect(conv?.updatedAt).toBeGreaterThanOrEqual(before);
+		expect(conv?.updatedAt).toBeLessThanOrEqual(after);
+
+		const proj = (
+			await pgdb
+				.select()
+				.from(schema.projects)
+				.where(eq(schema.projects.id, "proj-x"))
+		)[0];
+		expect(proj?.createdAt).toBe(T0 + 7);
+		expect(proj?.updatedAt).toBeGreaterThanOrEqual(before);
+		expect(proj?.updatedAt).toBeLessThanOrEqual(after);
+
+		const msg = (
+			await pgdb
+				.select()
+				.from(schema.messages)
+				.where(eq(schema.messages.id, "msg-x"))
+		)[0];
+		expect(msg?.conversationId).toBe("conv-x");
+		expect(msg?.createdAt).toBe(T0 + 9);
+		expect(msg?.updatedAt).toBeGreaterThanOrEqual(before);
+		expect(msg?.updatedAt).toBeLessThanOrEqual(after);
+	});
+
+	it("import rejects a conversation referencing another user's project and rolls back", async () => {
+		await seedUserA(); // proj-a is owned by A
+		const bundle = buildExportBundle(
+			{
+				projects: [
+					{
+						id: "proj-craft",
+						userId: USER_B,
+						name: "Craft",
+						description: null,
+						instructions: null,
+						icon: null,
+						color: null,
+						version: 1,
+						createdAt: T0,
+						updatedAt: T0,
+						deletedAt: null,
+					},
+				],
+				conversations: [
+					{
+						id: "conv-craft",
+						userId: USER_B,
+						title: "Crafted",
+						projectId: "proj-a",
+						providerId: "openrouter",
+						modelId: "model-x",
+						systemInstruction: null,
+						archivedAt: null,
+						pinned: false,
+						messageCount: 0,
+						lastMessageAt: null,
+						version: 1,
+						createdAt: T0,
+						updatedAt: T0,
+						deletedAt: null,
+					},
+				],
+				messages: [],
+				settings: null,
+			},
+			"2024-01-15T10:30:00.000Z",
+		);
+
+		await expect(importUserData(pgdb, USER_B, bundle)).rejects.toThrow(
+			/not owned by the importer/,
+		);
+		// Whole import rolled back: even the bundle's valid project is gone.
+		expect(
+			await pgdb
+				.select()
+				.from(schema.projects)
+				.where(eq(schema.projects.id, "proj-craft")),
+		).toEqual([]);
+		expect(
+			await pgdb
+				.select()
+				.from(schema.conversations)
+				.where(eq(schema.conversations.id, "conv-craft")),
+		).toEqual([]);
+	});
+
+	it("import rejects a message referencing a conversation outside bundle+own rows and rolls back", async () => {
+		await seedUserA(); // conv-a is owned by A
+		const bundle = buildExportBundle(
+			{
+				conversations: [
+					{
+						id: "conv-craft-2",
+						userId: USER_B,
+						title: "Crafted 2",
+						projectId: null,
+						providerId: "openrouter",
+						modelId: "model-x",
+						systemInstruction: null,
+						archivedAt: null,
+						pinned: false,
+						messageCount: 1,
+						lastMessageAt: T0,
+						version: 1,
+						createdAt: T0,
+						updatedAt: T0,
+						deletedAt: null,
+					},
+				],
+				messages: [
+					{
+						id: "msg-craft",
+						userId: USER_B,
+						conversationId: "conv-a",
+						role: "user" as const,
+						blocks: [{ type: "text" as const, text: "crafted" }],
+						modelUsed: null,
+						usage: null,
+						editedFromId: null,
+						attachments: null,
+						version: 1,
+						createdAt: T0,
+						updatedAt: T0,
+						deletedAt: null,
+					},
+				],
+				settings: null,
+			},
+			"2024-01-15T10:30:00.000Z",
+		);
+
+		await expect(importUserData(pgdb, USER_B, bundle)).rejects.toThrow(
+			/not owned by the importer/,
+		);
+		// Rolled back: neither the valid conversation nor the message landed.
+		expect(
+			await pgdb
+				.select()
+				.from(schema.conversations)
+				.where(eq(schema.conversations.id, "conv-craft-2")),
+		).toEqual([]);
+		expect(
+			await pgdb
+				.select()
+				.from(schema.messages)
+				.where(eq(schema.messages.id, "msg-craft")),
+		).toEqual([]);
+		// Victim's conversation untouched.
+		const victim = (
+			await pgdb
+				.select()
+				.from(schema.conversations)
+				.where(eq(schema.conversations.id, "conv-a"))
+		)[0];
+		expect(victim?.userId).toBe(USER_A);
 	});
 });

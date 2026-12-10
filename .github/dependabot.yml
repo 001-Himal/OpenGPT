@@ -1,0 +1,23 @@
+# Dependabot policy (Task 11): upstream release lands as a PR only.
+# Flow: upstream -> Dependabot PR -> full test suite -> Vercel preview
+# deploy -> owner approval -> production. NO auto-merge workflow exists;
+# merging (and any production deploy) requires explicit owner approval.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5

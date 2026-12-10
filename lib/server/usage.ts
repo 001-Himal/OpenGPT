@@ -90,7 +90,10 @@ export async function persistAssistantMessage(
  * so cross-user touches are no-ops. `version` is deliberately NOT bumped
  * (counters are server-derived; bumping it would make the owner's next
  * sync push conflict against its own chat), while `updatedAt` advances so
- * the next sync pull propagates the fresh counters to clients.
+ * the next sync pull propagates the fresh counters to clients. Monotonicity
+ * (Task 11): SQL `GREATEST(now, updated_at + 1)`, so a same-ms (or
+ * clock-skewed) double-touch still strictly advances the row and sync
+ * ordering never sees a stale/equal timestamp.
  */
 export async function touchConversationCounters(
 	db: DbLike,
@@ -109,7 +112,7 @@ export async function touchConversationCounters(
 				FROM messages
 				WHERE messages.conversation_id = ${conversations.id}
 				AND ${liveMessages})`,
-			updatedAt: Date.now(),
+			updatedAt: sql<number>`GREATEST(${Date.now()}::bigint, ${conversations.updatedAt} + 1)`,
 		})
 		.where(
 			and(

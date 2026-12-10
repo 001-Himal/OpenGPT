@@ -4,6 +4,7 @@ import { listProviders } from "@/lib/providers/index";
 import {
 	CreateConversationSchema,
 	createConversation,
+	isConversationModelEnabled,
 	listConversations,
 } from "@/lib/server/conversations";
 import { createDb, type AppDb } from "@/lib/server/db/index";
@@ -81,6 +82,15 @@ export async function POST(req: Request): Promise<Response> {
 
 	if (!listProviders().some((p) => p.id === providerId)) {
 		return invalidRequest();
+	}
+
+	// Task 11 hardening item 1: the (providerId, modelId) pair must be a
+	// registry model enabled for this caller (key configured + free or
+	// paidModelsEnabled opt-in).
+	if (
+		!(await isConversationModelEnabled(db, auth.userId, providerId, modelId))
+	) {
+		return Response.json({ error: "model_not_enabled" }, { status: 400 });
 	}
 
 	if (projectId != null) {

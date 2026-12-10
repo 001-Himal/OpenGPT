@@ -1,7 +1,7 @@
 {
   "name": "HIMAL AI",
-  "short_name": "HIMAL AI",
-  "description": "HIMAL AI — personal local/cloud AI workspace",
+  "short_name": "HIMAL",
+  "description": "HIMAL AI - personal local/cloud AI workspace",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -21,7 +21,7 @@
       "purpose": "any"
     },
     {
-      "src": "/icons/icon-512.png",
+      "src": "/icons/icon-maskable-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

@@ -3,8 +3,9 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { listAllModels } from "../providers/index";
 import type { DbLike } from "./db/index";
-import { conversations } from "./db/schema";
+import { conversations, userSettings } from "./db/schema";
 import { conversationToClient } from "../sync/protocol";
 import type { Conversation } from "../../types/index";
 
@@ -48,6 +49,34 @@ export type CreateConversationInput = z.infer<
 export type PatchConversationInput = z.infer<
 	typeof PatchConversationSchema
 >;
+
+/**
+ * Server-side model-enable validation (Task 11 hardening item 1): true iff
+ * (providerId, modelId) is a registry model that `listAllModels` marks
+ * `enabled` for this caller — provider key configured in server env AND
+ * (free model OR the caller's `user_settings.paid_models_enabled` opt-in).
+ * A missing settings row means paid models stay disabled. With no provider
+ * keys configured nothing is enabled, so routes reject chat/conversation
+ * writes rather than calling an unconfigured provider. Validation lives at
+ * the route boundary via this helper; the core CRUD functions below are
+ * unchanged (sync/import paths keep accepting stored model ids).
+ */
+export async function isConversationModelEnabled(
+	db: DbLike,
+	userId: string,
+	providerId: string,
+	modelId: string,
+): Promise<boolean> {
+	const rows = await db
+		.select({ paidModelsEnabled: userSettings.paidModelsEnabled })
+		.from(userSettings)
+		.where(eq(userSettings.id, userId))
+		.limit(1);
+	const paidEnabled = rows[0]?.paidModelsEnabled ?? false;
+	return listAllModels({ paidEnabled }).some(
+		(m) => m.providerId === providerId && m.id === modelId && m.enabled,
+	);
+}
 
 /** Monotonic per-row timestamp so patch/delete always advance `updatedAt`. */
 function nextUpdatedAt(previous: number): number {

@@ -266,6 +266,44 @@ describe("conversations core (PGlite)", () => {
 		expect(afterAgain?.lastMessageAt).toBe(T0 + 500);
 	});
 
+	it("touchConversationCounters does not change version and updatedAt is monotonic (Task 11)", async () => {
+		const conv = await createConversation(pgdb, USER_A, {
+			title: "Monotonic",
+			providerId: "openrouter",
+			modelId: "m1",
+		});
+		const before = await getConversation(pgdb, USER_A, conv.id);
+		expect(before).not.toBeNull();
+
+		await touchConversationCounters(pgdb, USER_A, conv.id);
+		const afterTouch = await getConversation(pgdb, USER_A, conv.id);
+		// CAS decision locked: counters are server-derived, version untouched.
+		expect(afterTouch?.version).toBe(before!.version);
+		expect(afterTouch!.updatedAt).toBeGreaterThanOrEqual(before!.updatedAt);
+
+		// Seed updated_at ahead of the wall clock (worst case of the brief's
+		// same-ms double-touch: updated_at >= now at touch time) with a
+		// distinctive version; touch must still strictly advance updatedAt
+		// (greatest(now, updated_at + 1)) and leave version alone. Seeding
+		// exactly Date.now() would be flaky as a regression lock (the
+		// PGlite roundtrip usually crosses a ms boundary), so seed ahead.
+		const seeded = Date.now() + 5_000;
+		await pgdb
+			.update(schema.conversations)
+			.set({ updatedAt: seeded, version: 7 })
+			.where(eq(schema.conversations.id, conv.id));
+
+		await touchConversationCounters(pgdb, USER_A, conv.id);
+		const after1 = await getConversation(pgdb, USER_A, conv.id);
+		expect(after1!.updatedAt).toBeGreaterThan(seeded);
+		expect(after1?.version).toBe(7);
+
+		await touchConversationCounters(pgdb, USER_A, conv.id);
+		const after2 = await getConversation(pgdb, USER_A, conv.id);
+		expect(after2!.updatedAt).toBeGreaterThan(after1!.updatedAt);
+		expect(after2?.version).toBe(7);
+	});
+
 	it("Zod schemas exported from core validate create/patch shapes", () => {
 		expect(
 			CreateConversationSchema.safeParse({

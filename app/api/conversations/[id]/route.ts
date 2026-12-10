@@ -3,6 +3,7 @@ import {
 	PatchConversationSchema,
 	deleteConversation,
 	getConversation,
+	isConversationModelEnabled,
 	patchConversation,
 } from "@/lib/server/conversations";
 import { createDb, type AppDb } from "@/lib/server/db/index";
@@ -93,6 +94,8 @@ export async function PATCH(
 	const parsed = PatchConversationSchema.safeParse(bodyUnknown);
 	if (!parsed.success) return invalidRequest();
 
+	const { id } = await ctx.params;
+
 	if (
 		parsed.data.providerId !== undefined &&
 		!listProviders().some((p) => p.id === parsed.data.providerId)
@@ -100,7 +103,35 @@ export async function PATCH(
 		return invalidRequest();
 	}
 
-	const { id } = await ctx.params;
+	// Task 11 hardening item 1: when provider and/or model changes, the
+	// effective pair (patched value winning over the stored one) must be
+	// enabled for this caller. Single-field patches need the stored row to
+	// resolve the pair; a missing/cross-user row 404s here exactly as the
+	// core patch below would.
+	if (
+		parsed.data.providerId !== undefined ||
+		parsed.data.modelId !== undefined
+	) {
+		let providerId = parsed.data.providerId;
+		let modelId = parsed.data.modelId;
+		if (providerId === undefined || modelId === undefined) {
+			const existing = await getConversation(db, auth.userId, id);
+			if (!existing) return notFound();
+			providerId ??= existing.providerId;
+			modelId ??= existing.modelId;
+		}
+		if (
+			!(await isConversationModelEnabled(
+				db,
+				auth.userId,
+				providerId,
+				modelId,
+			))
+		) {
+			return Response.json({ error: "model_not_enabled" }, { status: 400 });
+		}
+	}
+
 	const row = await patchConversation(db, auth.userId, id, parsed.data);
 	if (!row) return notFound();
 	return Response.json(row);

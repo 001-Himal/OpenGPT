@@ -12,6 +12,7 @@ import {
 	type StreamUsage,
 	ChatRequestBodySchema,
 } from "@/lib/providers/index";
+import { isConversationModelEnabled } from "@/lib/server/conversations";
 import { createDb, type AppDb } from "@/lib/server/db/index";
 import { conversations, messages } from "@/lib/server/db/schema";
 import { requireUser, UnauthorizedError } from "@/lib/server/session";
@@ -131,6 +132,17 @@ export async function POST(req: Request): Promise<Response> {
 	} catch {
 		// Error("unknown provider") → 400 per brief.
 		return invalidRequest();
+	}
+
+	// Task 11 hardening item 1: load the caller's settings and require the
+	// (providerId, modelId) pair to be enabled (provider key configured +
+	// free, or paid opt-in) before any row is persisted or provider called.
+	// With no keys configured every model is disabled, so chat correctly
+	// rejects here instead of yielding a downstream not_configured stream.
+	if (
+		!(await isConversationModelEnabled(db, user.id, providerId, modelId))
+	) {
+		return Response.json({ error: "model_not_enabled" }, { status: 400 });
 	}
 
 	const conversationRows = await db

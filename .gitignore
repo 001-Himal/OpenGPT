@@ -8,3 +8,7 @@ out/
 .superpowers/
 *.log
 .DS_Store
+*.tsbuildinfo
+test-results/
+public/sw.js
+public/sw.js.map

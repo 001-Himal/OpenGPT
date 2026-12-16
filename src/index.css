@@ -1,0 +1,212 @@
+/*
+ * OpenGPT — 1:1 ChatGPT Web/App Design Tokens & Breakpoints
+ *   <640px        mobile-app
+ *   640–1023px    tablet
+ *   1024–1279px   compact desktop
+ *   >=1280px      full desktop
+ */
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+@custom-variant dark (&:where(.dark, .dark *, .oled, .oled *));
+
+:root {
+  --background: #ffffff;
+  --foreground: #0d0d0d;
+  --border: #e5e5e5;
+  --muted: #f4f4f4;
+  --muted-foreground: #6b6b6b;
+  --sidebar: #f9f9f9;
+  --sidebar-foreground: #0d0d0d;
+  --sidebar-border: #ededed;
+  --sidebar-hover: #efefef;
+  --sidebar-active: #e6e6e6;
+  --surface-composer: #ffffff;
+  --composer-border: #dfdfdf;
+  --surface-bubble: #f4f4f4;
+  --surface-popover: #ffffff;
+  --popover-border: #e5e5e5;
+  --accent-blue: #2563eb;
+  --accent-blue-soft: rgba(37, 99, 235, 0.12);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(.light):not(.dark):not(.oled) {
+    --background: #000000;
+    --foreground: #ececec;
+    --border: #262626;
+    --muted: #1a1a1a;
+    --muted-foreground: #9b9b9b;
+    --sidebar: #000000;
+    --sidebar-foreground: #ececec;
+    --sidebar-border: #1e1e1e;
+    --sidebar-hover: #171717;
+    --sidebar-active: #212121;
+    --surface-composer: #181818;
+    --composer-border: #2f2f2f;
+    --surface-bubble: #212121;
+    --surface-popover: #212121;
+    --popover-border: #333333;
+    --accent-blue: #2563eb;
+    --accent-blue-soft: rgba(59, 130, 246, 0.16);
+  }
+}
+
+.dark {
+  --background: #212121;
+  --foreground: #ececec;
+  --border: #2f2f2f;
+  --muted: #2a2a2a;
+  --muted-foreground: #9b9b9b;
+  --sidebar: #171717;
+  --sidebar-foreground: #ececec;
+  --sidebar-border: #262626;
+  --sidebar-hover: #212121;
+  --sidebar-active: #2f2f2f;
+  --surface-composer: #2f2f2f;
+  --composer-border: #3f3f3f;
+  --surface-bubble: #2f2f2f;
+  --surface-popover: #262626;
+  --popover-border: #383838;
+  --accent-blue: #2563eb;
+  --accent-blue-soft: rgba(59, 130, 246, 0.16);
+  color-scheme: dark;
+}
+
+.oled {
+  --background: #000000;
+  --foreground: #ececec;
+  --border: #262626;
+  --muted: #1a1a1a;
+  --muted-foreground: #9b9b9b;
+  --sidebar: #000000;
+  --sidebar-foreground: #ececec;
+  --sidebar-border: #1e1e1e;
+  --sidebar-hover: #171717;
+  --sidebar-active: #212121;
+  --surface-composer: #181818;
+  --composer-border: #2f2f2f;
+  --surface-bubble: #212121;
+  --surface-popover: #212121;
+  --popover-border: #333333;
+  --accent-blue: #2563eb;
+  --accent-blue-soft: rgba(59, 130, 246, 0.16);
+  color-scheme: dark;
+}
+
+.light {
+  --background: #ffffff;
+  --foreground: #0d0d0d;
+  --border: #e5e5e5;
+  --muted: #f4f4f4;
+  --muted-foreground: #6b6b6b;
+  --sidebar: #f9f9f9;
+  --sidebar-foreground: #0d0d0d;
+  --sidebar-border: #ededed;
+  --sidebar-hover: #efefef;
+  --sidebar-active: #e6e6e6;
+  --surface-composer: #ffffff;
+  --composer-border: #dfdfdf;
+  --surface-bubble: #f4f4f4;
+  --surface-popover: #ffffff;
+  --popover-border: #e5e5e5;
+  --accent-blue: #2563eb;
+  --accent-blue-soft: rgba(37, 99, 235, 0.12);
+  color-scheme: light;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-border: var(--border);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-hover: var(--sidebar-hover);
+  --color-sidebar-active: var(--sidebar-active);
+  --color-composer: var(--surface-composer);
+  --color-composer-border: var(--composer-border);
+  --color-bubble: var(--surface-bubble);
+  --color-popover-bg: var(--surface-popover);
+  --color-popover-border: var(--popover-border);
+}
+
+* {
+  border-color: var(--border);
+}
+
+html,
+body {
+  height: 100%;
+  background: var(--background);
+  color: var(--foreground);
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
+    Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Thin ChatGPT-style scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.3);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 128, 0.5);
+}
+
+/* Voice orb subtle pulse */
+@keyframes voice-orb-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.45);
+  }
+  50% {
+    transform: scale(1.06);
+    box-shadow: 0 0 42px 12px rgba(59, 130, 246, 0.28);
+  }
+}
+
+.animate-voice-orb {
+  animation: voice-orb-pulse 2.2s ease-in-out infinite;
+}
+
+/* OpenUI harmonious elevated shells (compact density, no redundant nested padding) */
+.openui-card-shell .openui-card-clear {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.openui-card-shell > div > div[class*="openui"] {
+  background: transparent;
+  padding: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+.openui-card-shell [class*="openui-card"] {
+  gap: 0.65rem;
+}
+
+.openui-host-light .openui-text-content a,
+.openui-host-light a {
+  color: #2563eb;
+}
+
+.openui-host-dark .openui-text-content a,
+.openui-host-dark a {
+  color: #38bdf8;
+}

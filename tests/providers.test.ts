@@ -1,389 +1,308 @@
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
-
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-	ChatRequestBodySchema,
-	type StreamEvent,
-} from "../lib/providers/types";
+	parseOpencodeModelsOutput,
+	parseOpencodeProviderList,
+} from "../electron/opencode";
 import {
-	MODEL_REGISTRY,
-	PROVIDERS,
-} from "../lib/providers/free-models";
-import { createOpenAICompatibleAdapter } from "../lib/providers/openai-compatible";
-import {
-	getAdapter,
-	listAllModels,
-	listProviders,
-} from "../lib/providers/index";
-import { opencodeStubAdapter } from "../lib/providers/opencode-stub";
+	LocalProviderKeyStore,
+	parseOpenRouterFreeModels,
+	streamDesktopChat,
+} from "../electron/providers";
 
-/**
- * Local mock OpenAI-compatible SSE server (Task 4 brief). Route-level
- * integration (auth+DB+SSE) is e2e Task 8 — here we unit-test the adapter,
- * registry, and the request-validation schema.
- *
- * Mock behavior is keyed by model id:
- * - `mock-rate-limited` → HTTP 429 OpenAI-style error JSON
- * - `mock-server-error` → HTTP 500 error JSON embedding a fake key substring
- *   (adapter output must never leak it)
- * - anything else → SSE chat chunks Hel/lo/␣world, a usage chunk, [DONE]
- */
+const tempDirs: string[] = [];
 
-const FAKE_KEY = "test-openai-key-12345";
-
-let server: Server;
-let baseUrl: string;
-let hitCount = 0;
-
-function sseChunk(content: string, finishReason: string | null = null): string {
-	return `data: ${JSON.stringify({
-		id: "chatcmpl-mock",
-		object: "chat.completion.chunk",
-		created: 1700000000,
-		model: "mock-model",
-		choices: [
-			{ index: 0, delta: { content }, finish_reason: finishReason },
-		],
-	})}\n\n`;
+function createTempDir(): string {
+	const dir = mkdtempSync(join(tmpdir(), "himal-providers-test-"));
+	tempDirs.push(dir);
+	return dir;
 }
 
-beforeAll(async () => {
-	server = createServer((req, res) => {
-		if (req.method !== "POST" || !req.url?.endsWith("/chat/completions")) {
-			res.writeHead(404, { "content-type": "application/json" });
-			res.end(JSON.stringify({ error: { message: "not found" } }));
-			return;
-		}
-		hitCount += 1;
-		let body = "";
-		req.on("data", (chunk: Buffer) => {
-			body += chunk.toString();
+afterEach(() => {
+	vi.restoreAllMocks();
+	while (tempDirs.length > 0) {
+		const dir = tempDirs.pop()!;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+describe("LocalProviderKeyStore", () => {
+	it("persists provider keys and redacts raw secrets in public state", () => {
+		const dir = createTempDir();
+		const store = new LocalProviderKeyStore(dir);
+
+		expect(store.getPublicState()).toEqual({
+			configuredKeys: [],
+			custom: null,
 		});
-		req.on("end", () => {
-			let model = "";
-			try {
-				model = (JSON.parse(body) as { model?: string }).model ?? "";
-			} catch {
-				model = "";
-			}
-			if (model === "mock-rate-limited") {
-				res.writeHead(429, { "content-type": "application/json" });
-				res.end(
-					JSON.stringify({
-						error: {
-							message: "Rate limit reached",
-							type: "rate_limit_error",
-							code: "rate_limit_exceeded",
-						},
-					}),
-				);
-				return;
-			}
-			if (model === "mock-server-error") {
-				res.writeHead(500, { "content-type": "application/json" });
-				res.end(
-					JSON.stringify({
-						error: {
-							message: `internal boom for key ${FAKE_KEY}`,
-							type: "server_error",
-							code: "internal_error",
-						},
-					}),
-				);
-				return;
-			}
-			res.writeHead(200, {
-				"content-type": "text/event-stream",
-				"cache-control": "no-cache",
-				connection: "keep-alive",
-			});
-			res.write(sseChunk("Hel"));
-			res.write(sseChunk("lo"));
-			res.write(sseChunk(" world"));
-			res.write(sseChunk("", "stop"));
-			res.write(
-				`data: ${JSON.stringify({
-					id: "chatcmpl-mock",
-					object: "chat.completion.chunk",
-					created: 1700000000,
-					model: "mock-model",
-					choices: [],
-					usage: { prompt_tokens: 11, completion_tokens: 3, total_tokens: 14 },
-				})}\n\n`,
+
+		store.setKey("openrouter", "sk-or-secret-123");
+		store.setKey("deepseek", "   ");
+		store.setCustom({
+			name: "Local Ollama",
+			baseUrl: "http://127.0.0.1:11434/v1",
+			modelId: "llama3.3",
+			apiKey: "local-secret",
+			displayName: "Llama 3.3 Local",
+		});
+
+		const pub = store.getPublicState();
+		expect(pub.configuredKeys).toEqual(["openrouter"]);
+		expect(pub.custom).toEqual({
+			name: "Local Ollama",
+			baseUrl: "http://127.0.0.1:11434/v1",
+			modelId: "llama3.3",
+			displayName: "Llama 3.3 Local",
+			hasApiKey: true,
+		});
+		expect(JSON.stringify(pub)).not.toContain("sk-or-secret-123");
+		expect(JSON.stringify(pub)).not.toContain("local-secret");
+
+		store.setKey("openrouter", "");
+		store.setCustom(null);
+		expect(store.getPublicState()).toEqual({
+			configuredKeys: [],
+			custom: null,
+		});
+	});
+});
+
+describe("OpenCode CLI parsers", () => {
+	it("parses BOM-prefixed provider.list JSON and extracts credentials cleanly", () => {
+		const raw = `\uFEFF${JSON.stringify({
+			data: [
+				{
+					id: "9router",
+					name: "9router",
+					activation: "enabled",
+					package: "aisdk:@ai-sdk/openai-compatible",
+					settings: {
+						baseURL: "http://127.0.0.1:20128/v1",
+						apiKey: "secret-key",
+					},
+				},
+				{
+					id: "huggingface",
+					name: "Hugging Face",
+					activation: "auto",
+				},
+			],
+		})}`;
+
+		const parsed = parseOpencodeProviderList(raw);
+		expect(parsed.providers).toEqual([
+			{ id: "9router", name: "9router", activation: "enabled" },
+			{ id: "huggingface", name: "Hugging Face", activation: "auto" },
+		]);
+		expect(parsed.credentials.get("9router")).toEqual({
+			baseURL: "http://127.0.0.1:20128/v1",
+			apiKey: "secret-key",
+			pkg: "aisdk:@ai-sdk/openai-compatible",
+		});
+		expect(parsed.credentials.has("huggingface")).toBe(false);
+	});
+
+	it("parses opencode models list, deduplicates, filters embeddings, and infers capabilities", () => {
+		const raw = [
+			"\uFEFFhuggingface/deepseek-ai/DeepSeek-R1-0528",
+			"huggingface/deepseek-ai/DeepSeek-R1-0528",
+			"openai/text-embedding-3-small",
+			"ollama/gemma3:4b",
+			"opencode/gpt-5-mini-free",
+			"invalid-line-without-slash",
+		].join("\n");
+
+		const models = parseOpencodeModelsOutput(raw);
+		expect(models.map((m) => m.id)).toEqual([
+			"huggingface/deepseek-ai/DeepSeek-R1-0528",
+			"ollama/gemma3:4b",
+			"opencode/gpt-5-mini-free",
+		]);
+		expect(models[0].capabilities.reasoning).toBe(true);
+		expect(models[1].isFree).toBe(true);
+		expect(models[2].isFree).toBe(true);
+		expect(models[2].capabilities.vision).toBe(true);
+		expect(models[2].displayName).toBe("gpt-5-mini (opencode)");
+	});
+});
+
+describe("streamDesktopChat", () => {
+	it("yields not_configured for unconfigured provider and streams custom SSE response", async () => {
+		const dir = createTempDir();
+		const store = new LocalProviderKeyStore(dir);
+
+		const errEvents = [];
+		for await (const ev of streamDesktopChat(store, "unknown-provider", {
+			modelId: "none",
+			messages: [{ role: "user", content: "hi" }],
+		})) {
+			errEvents.push(ev);
+		}
+		expect(errEvents).toEqual([
+			{
+				type: "error",
+				code: "not_configured",
+				message: 'Provider "unknown-provider" is not configured.',
+				retryable: false,
+			},
+		]);
+
+		store.setCustom({
+			name: "Local Mock",
+			baseUrl: "http://127.0.0.1:19999/v1",
+			modelId: "mock-model",
+			apiKey: "mock-key",
+		});
+
+		const sseChunks = [
+			'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n',
+			'data: {"choices":[{"delta":{"content":" desktop"}}]}\n\n',
+			'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}\n\n',
+			"data: [DONE]\n\n",
+		];
+
+		const encoder = new TextEncoder();
+		const stream = new ReadableStream({
+			start(controller) {
+				for (const chunk of sseChunks) {
+					controller.enqueue(encoder.encode(chunk));
+				}
+				controller.close();
+			},
+		});
+
+		const fetchSpy = vi
+			.spyOn(globalThis, "fetch")
+			.mockResolvedValueOnce(
+				new Response(stream, {
+					status: 200,
+					headers: { "Content-Type": "text/event-stream" },
+				}),
 			);
-			res.write("data: [DONE]\n\n");
-			res.end();
-		});
-	});
-	await new Promise<void>((resolve) => {
-		server.listen(0, "127.0.0.1", resolve);
-	});
-	const { port } = server.address() as AddressInfo;
-	baseUrl = `http://127.0.0.1:${port}/v1`;
-});
 
-afterAll(async () => {
-	await new Promise<void>((resolve, reject) => {
-		server.close((err) => (err ? reject(err) : resolve()));
-	});
-});
-
-// Env keys read by listProviders/listAllModels/getAdapter must be controlled
-// per test; restore afterwards so other suites/files are unaffected.
-const originalEnv: Record<string, string | undefined> = {
-	OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
-	DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
-};
-
-beforeEach(() => {
-	hitCount = 0;
-	delete process.env.OPENROUTER_API_KEY;
-	delete process.env.DEEPSEEK_API_KEY;
-});
-
-afterAll(() => {
-	for (const [key, value] of Object.entries(originalEnv)) {
-		if (value === undefined) delete process.env[key];
-		else process.env[key] = value;
-	}
-});
-
-async function collect(
-	adapter: ReturnType<typeof createOpenAICompatibleAdapter>,
-	modelId: string,
-): Promise<StreamEvent[]> {
-	const events: StreamEvent[] = [];
-	for await (const ev of adapter.streamChat({
-		modelId,
-		messages: [{ role: "user", content: "hi" }],
-	})) {
-		events.push(ev);
-	}
-	return events;
-}
-
-describe("openai-compatible adapter against mock SSE server", () => {
-	it("(a) ordered text-deltas concatenate correctly, usage emitted, then done", async () => {
-		const adapter = createOpenAICompatibleAdapter({
-			id: "openrouter",
-			baseUrl,
-			apiKey: FAKE_KEY,
-		});
-		const events = await collect(adapter, "mock-model");
-
-		const text = events
-			.filter((e) => e.type === "text-delta")
-			.map((e) => (e.type === "text-delta" ? e.text : ""))
-			.join("");
-		expect(text).toBe("Hello world");
-
-		const usageEvents = events.filter((e) => e.type === "usage");
-		expect(usageEvents).toHaveLength(1);
-		expect(usageEvents[0]).toMatchObject({
-			type: "usage",
-			usage: { promptTokens: 11, completionTokens: 3, totalTokens: 14 },
-		});
-
-		const last = events[events.length - 1];
-		expect(last).toMatchObject({ type: "done", modelId: "mock-model" });
-		expect(hitCount).toBe(1);
-	}, 15_000);
-
-	it("(b) HTTP 429 yields a single rate_limited retryable error, no throw", async () => {
-		const adapter = createOpenAICompatibleAdapter({
-			id: "openrouter",
-			baseUrl,
-			apiKey: FAKE_KEY,
-		});
-		const events = await collect(adapter, "mock-rate-limited");
-
-		expect(events).toHaveLength(1);
-		expect(events[0]).toMatchObject({
-			type: "error",
-			code: "rate_limited",
-			retryable: true,
-		});
-		const err = events[0];
-		if (err?.type === "error") {
-			expect(err.message.length).toBeGreaterThan(0);
-			expect(err.message).not.toContain(FAKE_KEY);
-		}
-	}, 15_000);
-
-	it("(c) missing apiKey yields not_configured and performs no fetch", async () => {
-		const adapter = createOpenAICompatibleAdapter({
-			id: "openrouter",
-			baseUrl,
-			apiKey: undefined,
-		});
-		const events = await collect(adapter, "mock-model");
-
-		expect(events).toHaveLength(1);
-		expect(events[0]).toMatchObject({
-			type: "error",
-			code: "not_configured",
-		});
-		expect(hitCount).toBe(0);
-	});
-
-	it("(e) HTTP 500 yields provider_error with a sanitized message (no key leak)", async () => {
-		const adapter = createOpenAICompatibleAdapter({
-			id: "openrouter",
-			baseUrl,
-			apiKey: FAKE_KEY,
-		});
-		const events = await collect(adapter, "mock-server-error");
-
-		expect(events).toHaveLength(1);
-		expect(events[0]).toMatchObject({
-			type: "error",
-			code: "provider_error",
-		});
-		const err = events[0];
-		if (err?.type === "error") {
-			expect(err.message).not.toContain(FAKE_KEY);
-			expect(err.message).not.toContain("internal boom");
-			expect(err.message).not.toContain("\n    at ");
-		}
-	}, 15_000);
-});
-
-describe("free-model registry + listAllModels", () => {
-	it("(d) registry seed: free entries present and enabled-capable; paid seeds isFree:false", () => {
-		const free = MODEL_REGISTRY.filter((m) => m.isFree);
-		expect(free.length).toBeGreaterThanOrEqual(1);
-		for (const m of free) {
-			expect(m.enabled).toBe(true);
-			expect(m.capabilities.text).toBe(true);
-		}
-		expect(
-			MODEL_REGISTRY.some(
-				(m) => m.providerId === "openrouter" && !m.isFree,
-			),
-		).toBe(true);
-		for (const m of MODEL_REGISTRY.filter(
-			(m) => m.providerId === "openrouter" && !m.isFree,
-		)) {
-			expect(m.isFree).toBe(false);
-			expect(m.enabled).toBe(false);
-		}
-		// Paid fallback must never exist in P1: no paid seed may be free-enabled.
-		expect(MODEL_REGISTRY.filter((m) => !m.isFree).every((m) => !m.enabled)).toBe(
-			true,
-		);
-	});
-
-	it("(d) without env keys, listAllModels never enables anything (paid or free)", () => {
-		for (const paidEnabled of [false, true]) {
-			const models = listAllModels({ paidEnabled });
-			expect(models.length).toBe(MODEL_REGISTRY.length);
-			expect(models.every((m) => m.enabled === false)).toBe(true);
-		}
-		const providers = listProviders();
-		expect(providers.find((p) => p.id === "openrouter")?.configured).toBe(false);
-		expect(providers.find((p) => p.id === "deepseek")?.configured).toBe(false);
-		expect(providers.find((p) => p.id === "opencode")?.configured).toBe(false);
-	});
-
-	it("(d) with a fake OpenRouter key, free models enable; paid only when paidEnabled", () => {
-		process.env.OPENROUTER_API_KEY = "fake-openrouter-key-for-test";
-
-		const noPaid = listAllModels({ paidEnabled: false });
-		const freeNoPaid = noPaid.filter((m) => m.isFree);
-		expect(freeNoPaid.length).toBeGreaterThanOrEqual(1);
-		expect(freeNoPaid.every((m) => m.enabled === true)).toBe(true);
-		// Paid entries (incl. DeepSeek direct, isFree:false) stay disabled.
-		expect(noPaid.filter((m) => !m.isFree).every((m) => m.enabled === false)).toBe(
-			true,
-		);
-
-		const withPaid = listAllModels({ paidEnabled: true });
-		expect(
-			withPaid
-				.filter((m) => m.providerId === "openrouter" && !m.isFree)
-				.every((m) => m.enabled === true),
-		).toBe(true);
-		// DeepSeek not configured (no DEEPSEEK_API_KEY) → still disabled.
-		expect(
-			withPaid
-				.filter((m) => m.providerId === "deepseek")
-				.every((m) => m.enabled === false),
-		).toBe(true);
-
-		expect(listProviders().find((p) => p.id === "openrouter")?.configured).toBe(true);
-	});
-
-	it("PROVIDERS defs match the brief (ids, baseUrls, env keys, opencode stub)", () => {
-		const byId = new Map(PROVIDERS.map((p) => [p.id, p]));
-		expect(byId.get("openrouter")).toMatchObject({
-			kind: "openai-compatible",
-			baseUrl: "https://openrouter.ai/api/v1",
-			envKey: "OPENROUTER_API_KEY",
-		});
-		expect(byId.get("deepseek")).toMatchObject({
-			kind: "openai-compatible",
-			baseUrl: "https://api.deepseek.com/v1",
-			envKey: "DEEPSEEK_API_KEY",
-		});
-		expect(byId.get("opencode")?.kind).toBe("opencode");
-		expect(byId.get("opencode")?.baseUrl).toBeUndefined();
-		expect(byId.get("opencode")?.envKey).toBeUndefined();
-	});
-});
-
-describe("opencode stub + getAdapter", () => {
-	it("stub listModels is [] and streamChat yields not_configured", async () => {
-		expect(opencodeStubAdapter.id).toBe("opencode");
-		expect(opencodeStubAdapter.kind).toBe("opencode");
-		await expect(opencodeStubAdapter.listModels()).resolves.toEqual([]);
-		const events: StreamEvent[] = [];
-		for await (const ev of opencodeStubAdapter.streamChat({
-			modelId: "anything",
+		const events = [];
+		for await (const ev of streamDesktopChat(store, "custom", {
+			modelId: "mock-model",
 			messages: [{ role: "user", content: "hi" }],
 		})) {
 			events.push(ev);
 		}
-		expect(events).toHaveLength(1);
-		expect(events[0]).toMatchObject({ type: "error", code: "not_configured" });
-	});
 
-	it("getAdapter('opencode') returns the stub; unknown id throws 'unknown provider'", () => {
-		expect(getAdapter("opencode").id).toBe("opencode");
-		expect(() => getAdapter("no-such-provider")).toThrow(/unknown provider/);
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+		expect(events).toEqual([
+			{ type: "text-delta", text: "Hello" },
+			{ type: "text-delta", text: " desktop" },
+			{
+				type: "usage",
+				usage: { promptTokens: 5, completionTokens: 2, totalTokens: 7 },
+			},
+			{ type: "done", modelId: "mock-model", userMessageId: "" },
+		]);
 	});
 });
 
-describe("ChatRequestBodySchema", () => {
-	const valid = {
-		conversationId: "11111111-2222-4333-8444-555555555555",
-		providerId: "openrouter",
-		modelId: "meta-llama/llama-3.3-70b-instruct:free",
-		message: "hello",
-	};
+describe("parseOpenRouterFreeModels", () => {
+	it("includes only free text-capable models and filters paid, audio, and tilde aliases", () => {
+		const models = parseOpenRouterFreeModels(
+			[
+				{
+					id: "z-ai/glm-5.3:free",
+					name: "GLM 5.3 (free)",
+					context_length: 1048576,
+					pricing: { prompt: "0", completion: "0" },
+					architecture: { input_modalities: ["text"], output_modalities: ["text"] },
+					supported_parameters: ["reasoning", "tools"],
+				},
+				{
+					id: "nvidia/nemotron-3.5-super-vl:free",
+					name: "Nemotron Super VL",
+					context_length: 1000000,
+					pricing: { prompt: "0", completion: "0" },
+					architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] },
+				},
+				{
+					id: "openai/gpt-4o",
+					name: "GPT-4o",
+					pricing: { prompt: "0.0000025", completion: "0.00001" },
+				},
+				{
+					id: "google/lyria-3-pro-preview",
+					name: "Lyria 3",
+					pricing: { prompt: "0", completion: "0" },
+				},
+				{
+					id: "~z-ai/glm-latest:free",
+					name: "Tilde alias",
+					pricing: { prompt: "0", completion: "0" },
+				},
+			],
+			true,
+		);
 
-	it("parses a valid body and defaults allowFallback to false", () => {
-		const parsed = ChatRequestBodySchema.parse(valid);
-		expect(parsed.allowFallback).toBe(false);
-		expect(parsed.message).toBe("hello");
+		expect(models.map((m) => m.id)).toEqual([
+			"openrouter/free",
+			"z-ai/glm-5.3:free",
+			"nvidia/nemotron-3.5-super-vl:free",
+		]);
+		expect(models.every((m) => m.isFree && m.enabled)).toBe(true);
+		expect(models[1].capabilities.reasoning).toBe(true);
+		expect(models[2].capabilities.vision).toBe(true);
 	});
 
-	it("rejects non-uuid conversationId, empty and oversized messages", () => {
-		expect(
-			ChatRequestBodySchema.safeParse({ ...valid, conversationId: "nope" })
-				.success,
-		).toBe(false);
-		expect(ChatRequestBodySchema.safeParse({ ...valid, message: "" }).success).toBe(
-			false,
+	it("separates structured reasoning_details and split inline <think> tags into reasoning-delta", async () => {
+		const dir = createTempDir();
+		const store = new LocalProviderKeyStore(dir);
+		store.setCustom({
+			name: "Reasoning Mock",
+			baseUrl: "http://127.0.0.1:19999/v1",
+			modelId: "reasoner",
+			apiKey: "mock-key",
+		});
+
+		const sseChunks = [
+			'data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","text":"Checking "}],"reasoning":"steps"}}]}\n\n',
+			'data: {"choices":[{"delta":{"content":"<thi"}}]}\n\n',
+			'data: {"choices":[{"delta":{"content":"nk>plan</thi"}}]}\n\n',
+			'data: {"choices":[{"delta":{"content":"nk>Final answer"}}]}\n\n',
+			"data: [DONE]\n\n",
+		];
+
+		const encoder = new TextEncoder();
+		const stream = new ReadableStream({
+			start(controller) {
+				for (const chunk of sseChunks) controller.enqueue(encoder.encode(chunk));
+				controller.close();
+			},
+		});
+
+		vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+			new Response(stream, {
+				status: 200,
+				headers: { "Content-Type": "text/event-stream" },
+			}),
 		);
-		expect(
-			ChatRequestBodySchema.safeParse({ ...valid, message: "x".repeat(32001) })
-				.success,
-		).toBe(false);
-		expect(
-			ChatRequestBodySchema.safeParse({ ...valid, message: "x".repeat(32000) })
-				.success,
-		).toBe(true);
+
+		const events = [];
+		for await (const ev of streamDesktopChat(store, "custom", {
+			modelId: "reasoner",
+			messages: [{ role: "user", content: "test" }],
+		})) {
+			events.push(ev);
+		}
+
+		const reasoning = events
+			.filter((e) => e.type === "reasoning-delta")
+			.map((e) => (e.type === "reasoning-delta" ? e.text : ""))
+			.join("");
+		const text = events
+			.filter((e) => e.type === "text-delta")
+			.map((e) => (e.type === "text-delta" ? e.text : ""))
+			.join("");
+
+		expect(reasoning).toBe("stepsplan");
+		expect(text).toBe("Final answer");
 	});
 });

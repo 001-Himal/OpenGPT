@@ -5,8 +5,8 @@ import {
 	assembleContext,
 	budgetTokensForContextWindow,
 	estimateTokens,
-} from "../lib/context/assemble";
-import type { Conversation, Message, Settings } from "../types/index";
+} from "../src/lib/context/assemble";
+import type { Conversation, Message, Settings } from "../src/types/index";
 
 const T0 = 1_700_000_000_000;
 
@@ -78,9 +78,9 @@ describe("assembleContext", () => {
 			settings: makeSettings({ customInstructions: "user-rules" }),
 			budgetTokens: 10_000,
 		});
-		expect(APP_DEFAULT).toBe("You are HIMAL AI, a helpful assistant.");
+		expect(APP_DEFAULT).toBe("You are OpenGPT, a helpful assistant.");
 		expect(result.system).toBe(
-			["You are HIMAL AI, a helpful assistant.", "user-rules", "project-rules", "conv-rules"].join("\n\n"),
+			["You are OpenGPT, a helpful assistant.", "user-rules", "project-rules", "conv-rules"].join("\n\n"),
 		);
 		expect(result.messages).toEqual([{ role: "user", content: "hello" }]);
 	});
@@ -93,7 +93,7 @@ describe("assembleContext", () => {
 			settings: makeSettings({ customInstructions: null }),
 			budgetTokens: 100,
 		});
-		expect(result.system).toBe("You are HIMAL AI, a helpful assistant.");
+		expect(result.system).toBe("You are OpenGPT, a helpful assistant.");
 		expect(result.messages).toEqual([]);
 	});
 

@@ -5,14 +5,15 @@ import {
 	conversationToMarkdown,
 	ExportImportError,
 	importedCount,
+	parseChatGPTExport,
 	parseExportBundle,
-} from "../lib/data/export-import";
+} from "../src/lib/data/export-import";
 import type {
-	ClientConversation,
-	ClientMessage,
-	ClientProject,
-	ClientSettings,
-} from "../lib/sync/protocol";
+	Conversation as ClientConversation,
+	Message as ClientMessage,
+	Project as ClientProject,
+	Settings as ClientSettings,
+} from "../src/types/index";
 
 const T0 = 1_700_000_000_000;
 const EXPORTED_AT = "2024-01-15T10:30:00.000Z";
@@ -212,5 +213,43 @@ describe("export/import bundle (lib/data/export-import)", () => {
 		expect(md).toContain("```ts\nconst x = 1;\n```");
 		expect(md).toContain("| A | B |");
 		expect(md).toContain("| 1 | 2 |");
+	});
+
+	it("parseChatGPTExport converts ChatGPT conversations.json into valid v1 bundle", () => {
+		const raw = [
+			{
+				id: "chatgpt-conv-1",
+				title: "Unit VI Study",
+				create_time: 1700000000,
+				update_time: 1700000010,
+				mapping: {
+					n1: {
+						id: "n1",
+						message: {
+							id: "m1",
+							author: { role: "user" },
+							create_time: 1700000001,
+							content: { parts: ["Explain CRT"] },
+						},
+					},
+					n2: {
+						id: "n2",
+						message: {
+							id: "m2",
+							author: { role: "assistant" },
+							create_time: 1700000005,
+							content: { parts: ["Chinese Remainder Theorem states..."] },
+						},
+					},
+				},
+			},
+		];
+		const bundle = parseChatGPTExport(raw);
+		expect(bundle.version).toBe(1);
+		expect(bundle.data.conversations).toHaveLength(1);
+		expect(bundle.data.conversations[0]?.title).toBe("Unit VI Study");
+		expect(bundle.data.messages).toHaveLength(2);
+		expect(bundle.data.messages[0]?.role).toBe("user");
+		expect(bundle.data.messages[1]?.role).toBe("assistant");
 	});
 });

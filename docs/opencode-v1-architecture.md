@@ -1,0 +1,42 @@
+# OpenGPT — Multi-Provider & OpenCode v2 Desktop Router Architecture
+
+> **Architecture Snapshot:** OpenGPT routes all LLM inference strictly through Electron's main process (`electron/providers.ts`, `electron/opencode.ts`, `electron/main.ts`) across **OpenRouter (`:free` live discovery)**, **OpenCode v2**, **Groq**, **Google Gemini**, **NVIDIA NIM**, **DeepSeek**, and **Custom OpenAI-compatible** endpoints (Ollama, LM Studio, local servers). Credentials remain on disk in `%APPDATA%\himal-ai\provider-keys.json` or OpenCode local auth and are never exposed to Renderer JS or SQLite.
+
+---
+
+## 1. Unified Conversational Routing & Failover (`electron/providers.ts` & `electron/main.ts`)
+
+1. **OpenRouter Free Catalog Discovery:**
+   - Fetches `https://openrouter.ai/api/v1/models` (cached cleanly) and enforces strictly `$0` / `:free` text models when Paid Models are disabled.
+   - Infers vision (`input_modalities` includes `"image"` / `-vl` / `gemma-4`) and reasoning support (`supported_parameters` includes `"reasoning"` / `"include_reasoning"`).
+2. **Pre-Flight Outdated/Blacklisted Model Upgrade & Concrete Fallback Order:**
+   - Before starting a turn, if the conversation's saved `providerId` / `modelId` is missing, disabled, or in `settings.blacklistedModels`, `electron/main.ts` immediately switches to the top enabled non-blacklisted free fallback (`google/gemma-4-31b-it:free` -> `meta-llama/llama-3.3-70b-instruct:free` -> `z-ai/glm-5.3:free` -> `gemini-2.5-flash` -> `llama-3.3-70b-versatile` -> `openrouter/free`), persists the update via `db.updateConversation`, and emits `model-switched`.
+3. **Runtime `429` / Timeout / Empty-Stream Failover + Honest Model Identity Sync:**
+   - When `autoSwitchTimeoutSec > 0` (`3s`, `5s`, `10s`, or `15s`), `electron/main.ts` races `iter.next()` against the configured first-response deadline (`Promise.race`), switching to the next non-blacklisted free fallback if the model stalls, returns an empty response, or fails (`rate_limited` / `provider_error`). Setting `autoSwitchTimeoutSec` to `0` (`Off`) disables automatic switching.
+   - On failover, `electron/main.ts` rebuilds `loopMessages[0]` with the new active model's real name/ID, persists the new model on the conversation row, emits `model-switched` live to `<ModelSelector>`, and retries.
+   - When OpenAI-compatible SSE chunks (`src/lib/providers/openai-compatible.ts`) return a resolved underlying `parsed.model` (e.g., `openrouter/free` resolving to a concrete upstream model), `electron/main.ts` checks `isModelBlacklisted()` and either switches away if blocked or updates `activeModelId`, SQLite, and the UI header in real time.
+4. **Separated Reasoning & Step Streaming:**
+   - `src/lib/providers/openai-compatible.ts` extracts `delta.reasoning_content`, `delta.reasoning`, `delta.reasoning_details`, and chunked inline `<think>...</think>` / `<thought>...</thought>` tags into dedicated `reasoning-delta` events.
+
+---
+
+## 2. OpenCode v2 Bridge (`electron/opencode.ts`)
+
+1. **Auto-Detection & Managed Local Server:**
+   - Discovers `opencode.exe` on Windows, checks `opencode service status` (or auto-starts `opencode service start`), discovers providers/models (`opencode api provider.list` + `opencode models`), and connects `/api/event` SSE **before** posting prompts so reasoning, text, and token usage stream immediately.
+2. **Sandboxed `chat` Agent Isolation:**
+   - Spawns sessions inside an isolated temp sandbox (`%TEMP%\opengpt-opencode-chat`) with `.opencode/agents/chat.md` (`effect: deny` on workspace/shell tools) so OpenCode acts cleanly as a general conversational assistant without probing local folders.
+3. **CLI JSON Fallback:**
+   - Falls back to `opencode run --format json --agent chat --model <id> --thinking` if SSE session creation fails.
+
+---
+
+## 3. Main-to-Renderer IPC Surface (`electron/preload.ts` ↔ `src/lib/desktop.ts`)
+
+| Domain | IPC Channels | Purpose |
+|---|---|---|
+| **Models & OpenCode** | `models:list`, `opencode:status`, `opencode:launch` | Live catalog, OpenCode connection probe, one-click service launch |
+| **Conversations & Chat** | `conversations:list/create/update/delete/search`, `messages:list/deleteFrom/updateUser`, `chat:send`, `chat:stop`, `chat:event` | Local CRUD, FTS5 search, streaming (`text-delta`, `reasoning-delta`, `step`, `usage`, `model-switched`, `done`, `error`) |
+| **Second Brain** | `brain:list`, `brain:upsertEntry`, `brain:deleteEntry`, `brain:upsertCategory`, `brain:deleteCategory`, `brain:openFolder`, `brain:chat` | Nested Second Brain CRUD, AI curator chat, contradiction trace, Explorer folder open |
+| **Projects & Files** | `projects:list/upsert/delete`, `projects:listFiles/addFile/deleteFile`, `files:parse/readPreview` | Unlimited project knowledge files, PDF/DOCX/PPTX/XLSX parsing, centered preview |
+| **Memories, Settings & Speech** | `memories:*`, `settings:get/save`, `speech:status/transcribe/tts`, `data:export/import/wipe` | Legacy memories sync, app settings (blacklist & timeout), local Whisper/Kokoro bridge, JSON + ChatGPT import |

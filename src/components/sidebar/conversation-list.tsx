@@ -1,0 +1,381 @@
+"use client";
+
+import { useRef, useState, type KeyboardEvent } from "react";
+import {
+	Archive,
+	FolderInput,
+	MoreHorizontal,
+	Pencil,
+	Pin,
+	PinOff,
+	Trash2,
+} from "lucide-react";
+
+import { ShareUpIcon } from "@/components/icons/chatgpt-icons";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuSeparator,
+	DropdownMenuSub,
+	DropdownMenuSubContent,
+	DropdownMenuSubTrigger,
+	DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { cn } from "@/lib/utils";
+import { useChatStore } from "@/stores/chat-store";
+import { useUiStore } from "@/stores/ui-store";
+import type { Conversation } from "@/types/index";
+
+export interface ConversationListProps {
+	activeConversationId?: string;
+	/** Called after navigation (e.g. mobile drawer closes itself). */
+	onNavigate?: () => void;
+	/** Collapsed desktop sidebar: icon-only initial buttons. */
+	collapsed?: boolean;
+}
+
+export function ConversationList({
+	activeConversationId,
+	onNavigate,
+	collapsed = false,
+}: ConversationListProps) {
+	const conversations = useChatStore((s) => s.conversations);
+	const projects = useChatStore((s) => s.projects);
+	const renameConversation = useChatStore((s) => s.renameConversation);
+	const pinConversation = useChatStore((s) => s.pinConversation);
+	const setConversationProject = useChatStore(
+		(s) => s.setConversationProject,
+	);
+	const archiveConversation = useChatStore((s) => s.archiveConversation);
+	const deleteConversation = useChatStore((s) => s.deleteConversation);
+	const setActiveView = useUiStore((s) => s.setActiveView);
+	const setActiveConversationId = useUiStore((s) => s.setActiveConversationId);
+	const storeActiveId = useUiStore((s) => s.activeConversationId);
+	const setShareConversationId = useUiStore((s) => s.setShareConversationId);
+
+	const [renamingId, setRenamingId] = useState<string | null>(null);
+	const [renameValue, setRenameValue] = useState("");
+	const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(
+		null,
+	);
+	const [actionError, setActionError] = useState<string | null>(null);
+	const renameCommittedRef = useRef(false);
+
+	const activeId = activeConversationId ?? storeActiveId ?? undefined;
+
+	const visible = [...conversations]
+		.filter((c) => c.archivedAt == null)
+		.sort(
+			(a, b) =>
+				(b.lastMessageAt ?? b.updatedAt) -
+				(a.lastMessageAt ?? a.updatedAt),
+		);
+
+	const pinnedItems = visible.filter((c) => c.pinned);
+	const recentItems = visible.filter((c) => !c.pinned);
+
+	function showError(error: unknown): void {
+		setActionError(
+			error instanceof Error && error.message === "no_model_configured"
+				? "No model configured. Add an API key in Settings."
+				: "Something went wrong. Please try again.",
+		);
+	}
+
+	async function commitRename(id: string, originalTitle: string): Promise<void> {
+		if (renameCommittedRef.current) return;
+		renameCommittedRef.current = true;
+		const next = renameValue.trim();
+		setRenamingId(null);
+		if (!next || next === originalTitle) return;
+		try {
+			await renameConversation(id, next);
+		} catch (error) {
+			showError(error);
+		}
+	}
+
+	function handleRenameKeyDown(
+		event: KeyboardEvent<HTMLInputElement>,
+		id: string,
+		originalTitle: string,
+	): void {
+		if (event.key === "Enter") {
+			event.preventDefault();
+			void commitRename(id, originalTitle);
+		} else if (event.key === "Escape") {
+			renameCommittedRef.current = true;
+			setRenamingId(null);
+		}
+	}
+
+	async function handleArchive(id: string, archived: boolean): Promise<void> {
+		try {
+			await archiveConversation(id, archived);
+		} catch (error) {
+			showError(error);
+		}
+	}
+
+	async function handleDelete(id: string): Promise<void> {
+		const wasActive = id === activeId;
+		setConfirmingDeleteId(null);
+		try {
+			await deleteConversation(id);
+		} catch (error) {
+			showError(error);
+			return;
+		}
+		if (wasActive) {
+			setActiveConversationId(null);
+			onNavigate?.();
+		}
+	}
+
+	const errorAlert = actionError ? (
+		<p
+			role="alert"
+			className="mx-2 mb-1 shrink-0 text-xs text-muted-foreground"
+		>
+			{actionError}
+		</p>
+	) : null;
+
+	if (collapsed) {
+		return (
+			<nav
+				aria-label="Conversation history"
+				data-testid="conversation-list"
+				className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto px-1.5 py-2"
+			>
+				{errorAlert}
+				{visible.length === 0 ? (
+					<p className="sr-only">No conversations yet</p>
+				) : null}
+			</nav>
+		);
+	}
+
+	function renderRow(conversation: Conversation) {
+		const active = conversation.id === activeId;
+
+		if (confirmingDeleteId === conversation.id) {
+			return (
+				<li
+					key={conversation.id}
+					className="flex min-h-9 items-center gap-1.5 rounded-lg bg-red-500/10 px-2.5 py-1.5 text-[13px] text-red-600 dark:text-red-400"
+				>
+					<span className="min-w-0 flex-1 truncate">
+						Delete this chat?
+					</span>
+					<button
+						type="button"
+						onClick={() => void handleDelete(conversation.id)}
+						className="shrink-0 rounded-md px-2 py-0.5 font-medium text-red-600 hover:bg-red-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 dark:text-red-400"
+					>
+						Delete
+					</button>
+					<button
+						type="button"
+						onClick={() => setConfirmingDeleteId(null)}
+						className="shrink-0 rounded-md px-1.5 py-0.5 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/30"
+					>
+						Cancel
+					</button>
+				</li>
+			);
+		}
+
+		if (renamingId === conversation.id) {
+			return (
+				<li key={conversation.id}>
+					<input
+						type="text"
+						aria-label="Conversation title"
+						autoFocus
+						value={renameValue}
+						onChange={(e) => setRenameValue(e.target.value)}
+						onKeyDown={(e) =>
+							handleRenameKeyDown(e, conversation.id, conversation.title)
+						}
+						onBlur={() =>
+							void commitRename(conversation.id, conversation.title)
+						}
+						className="flex h-9 w-full items-center rounded-lg border border-border bg-background px-2.5 py-1 text-[13.5px] outline-none focus-visible:ring-2 focus-visible:ring-foreground/30"
+					/>
+				</li>
+			);
+		}
+
+		const archived = conversation.archivedAt != null;
+		return (
+			<li
+				key={conversation.id}
+				className={cn(
+					"group relative flex h-9 items-center rounded-lg transition-colors",
+					active
+						? "bg-[var(--sidebar-active)] text-foreground"
+						: "text-sidebar-foreground/90 hover:bg-[var(--sidebar-hover)] hover:text-foreground",
+				)}
+			>
+				<button
+					type="button"
+					aria-current={active ? "page" : undefined}
+					onClick={() => {
+						setActiveConversationId(conversation.id);
+						onNavigate?.();
+					}}
+					className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2.5 text-left text-[13.5px] leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/30"
+				>
+					<span className="truncate">{conversation.title}</span>
+				</button>
+				<DropdownMenu>
+					<DropdownMenuTrigger asChild>
+						<button
+							type="button"
+							aria-label={`More actions for ${conversation.title}`}
+							title="More actions"
+							className={cn(
+								"mr-1 inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/30 [&_svg]:size-4",
+								active
+									? "opacity-100"
+									: "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100",
+							)}
+						>
+							<MoreHorizontal />
+						</button>
+					</DropdownMenuTrigger>
+					<DropdownMenuContent
+						align="end"
+						className="min-w-44 rounded-xl border-[var(--popover-border)] bg-[var(--surface-popover)] p-1.5 shadow-xl"
+					>
+						<DropdownMenuItem
+							className="rounded-lg px-2.5 py-2 text-[13px]"
+							onSelect={() => setShareConversationId(conversation.id)}
+						>
+							<ShareUpIcon className="mr-2 size-4" />
+							Share
+						</DropdownMenuItem>
+						<DropdownMenuItem
+							className="rounded-lg px-2.5 py-2 text-[13px]"
+							onSelect={() => {
+								renameCommittedRef.current = false;
+								setActionError(null);
+								setRenameValue(conversation.title);
+								setRenamingId(conversation.id);
+							}}
+						>
+							<Pencil className="mr-2 size-4" />
+							Rename
+						</DropdownMenuItem>
+						<DropdownMenuItem
+							className="rounded-lg px-2.5 py-2 text-[13px]"
+							onSelect={() =>
+								void pinConversation(conversation.id, !conversation.pinned)
+							}
+						>
+							{conversation.pinned ? (
+								<>
+									<PinOff className="mr-2 size-4" />
+									Unpin chat
+								</>
+							) : (
+								<>
+									<Pin className="mr-2 size-4" />
+									Pin chat
+								</>
+							)}
+						</DropdownMenuItem>
+						{projects.length > 0 ? (
+							<DropdownMenuSub>
+								<DropdownMenuSubTrigger className="rounded-lg px-2.5 py-2 text-[13px]">
+									<FolderInput className="mr-2 size-4" />
+									Move to project
+								</DropdownMenuSubTrigger>
+								<DropdownMenuSubContent className="min-w-40 rounded-xl border-[var(--popover-border)] bg-[var(--surface-popover)] p-1.5">
+									{conversation.projectId ? (
+										<DropdownMenuItem
+											className="rounded-lg px-2.5 py-1.5 text-[13px]"
+											onSelect={() =>
+												void setConversationProject(conversation.id, null)
+											}
+										>
+											Remove from project
+										</DropdownMenuItem>
+									) : null}
+									{projects.map((p) => (
+										<DropdownMenuItem
+											key={p.id}
+											className="rounded-lg px-2.5 py-1.5 text-[13px]"
+											onSelect={() =>
+												void setConversationProject(conversation.id, p.id)
+											}
+										>
+											<span
+												className="mr-2 inline-block size-2 rounded-full"
+												style={{ backgroundColor: p.color ?? "#3b82f6" }}
+											/>
+											<span className="truncate">{p.name}</span>
+										</DropdownMenuItem>
+									))}
+								</DropdownMenuSubContent>
+							</DropdownMenuSub>
+						) : null}
+						<DropdownMenuItem
+							className="rounded-lg px-2.5 py-2 text-[13px]"
+							onSelect={() =>
+								void handleArchive(conversation.id, !archived)
+							}
+						>
+							<Archive className="mr-2 size-4" />
+							{archived ? "Unarchive" : "Archive"}
+						</DropdownMenuItem>
+						<DropdownMenuSeparator className="my-1" />
+						<DropdownMenuItem
+							className="rounded-lg px-2.5 py-2 text-[13px] text-red-600 focus:text-red-600 dark:text-red-400 dark:focus:text-red-400"
+							onSelect={() => {
+								setActionError(null);
+								setConfirmingDeleteId(conversation.id);
+							}}
+						>
+							<Trash2 className="mr-2 size-4" />
+							Delete
+						</DropdownMenuItem>
+					</DropdownMenuContent>
+				</DropdownMenu>
+			</li>
+		);
+	}
+
+	return (
+		<nav
+			aria-label="Conversation history"
+			data-testid="conversation-list"
+			className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-2"
+		>
+			{errorAlert}
+			{pinnedItems.length > 0 ? (
+				<div className="mb-3">
+					<p className="px-2.5 pb-1 pt-2 text-[11px] font-medium text-muted-foreground">
+						Pinned
+					</p>
+					<ul className="space-y-0.5">{pinnedItems.map(renderRow)}</ul>
+				</div>
+			) : null}
+
+			<div>
+				<p className="px-2.5 pb-1 pt-2 text-[11px] font-medium text-muted-foreground">
+					Recents
+				</p>
+				{visible.length === 0 ? (
+					<p className="px-2.5 py-2 text-[13px] text-muted-foreground">
+						No conversations yet
+					</p>
+				) : (
+					<ul className="space-y-0.5">{recentItems.map(renderRow)}</ul>
+				)}
+			</div>
+		</nav>
+	);
+}

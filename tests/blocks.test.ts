@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseBlocks, parseBlocksForMessage } from "../lib/blocks";
+import { parseBlocks, parseBlocksForMessage } from "../src/lib/blocks";
 
 /**
  * Final-review Issue 6: malformed stored blocks must degrade to text

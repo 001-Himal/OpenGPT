@@ -2,7 +2,14 @@ import { contextBridge, ipcRenderer } from "electron";
 
 export type StreamListener = (event: {
 	conversationId: string;
-	type: "text-delta" | "reasoning-delta" | "step" | "usage" | "error" | "done";
+	type:
+		| "text-delta"
+		| "reasoning-delta"
+		| "step"
+		| "usage"
+		| "error"
+		| "done"
+		| "model-switched";
 	text?: string;
 	step?: {
 		id: string;
@@ -119,6 +126,12 @@ const himalApi = {
 	}) => ipcRenderer.invoke("chat:send", payload),
 	stopChat: (conversationId: string) =>
 		ipcRenderer.invoke("chat:stop", conversationId),
+	sendTempChat: (payload: {
+		providerId?: string | null;
+		modelId?: string | null;
+		mode?: string;
+		messages: Array<{ role: "user" | "assistant"; content: string }>;
+	}) => ipcRenderer.invoke("chat:temp", payload),
 	onChatEvent: (listener: StreamListener) => {
 		const handler = (_: unknown, ev: Parameters<StreamListener>[0]) =>
 			listener(ev);

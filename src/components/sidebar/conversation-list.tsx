@@ -3,12 +3,15 @@
 import { useRef, useState, type KeyboardEvent } from "react";
 import {
 	Archive,
+	Check,
+	CheckSquare,
 	FolderInput,
 	MoreHorizontal,
 	Pencil,
 	Pin,
 	PinOff,
 	Trash2,
+	X,
 } from "lucide-react";
 
 import { ShareUpIcon } from "@/components/icons/chatgpt-icons";
@@ -61,6 +64,10 @@ export function ConversationList({
 	const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(
 		null,
 	);
+	const [selectMode, setSelectMode] = useState(false);
+	const [selectedIds, setSelectedIds] = useState<string[]>([]);
+	const [confirmingBulkDelete, setConfirmingBulkDelete] = useState(false);
+	const [bulkDeleting, setBulkDeleting] = useState(false);
 	const [actionError, setActionError] = useState<string | null>(null);
 	const renameCommittedRef = useRef(false);
 
@@ -121,6 +128,63 @@ export function ConversationList({
 			await archiveConversation(id, archived);
 		} catch (error) {
 			showError(error);
+		}
+	}
+
+	function enterSelectMode(initialId: string): void {
+		setConfirmingDeleteId(null);
+		setConfirmingBulkDelete(false);
+		setActionError(null);
+		setSelectMode(true);
+		setSelectedIds([initialId]);
+	}
+
+	function exitSelectMode(): void {
+		setSelectMode(false);
+		setSelectedIds([]);
+		setConfirmingBulkDelete(false);
+	}
+
+	function toggleSelected(id: string): void {
+		setConfirmingBulkDelete(false);
+		setSelectedIds((prev) =>
+			prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+		);
+	}
+
+	function toggleSelectAll(): void {
+		setConfirmingBulkDelete(false);
+		const allVisibleIds = visible.map((c) => c.id);
+		if (
+			allVisibleIds.length > 0 &&
+			allVisibleIds.every((id) => selectedIds.includes(id))
+		) {
+			setSelectedIds([]);
+		} else {
+			setSelectedIds(allVisibleIds);
+		}
+	}
+
+	async function handleBulkDelete(): Promise<void> {
+		if (selectedIds.length === 0 || bulkDeleting) return;
+		const idsToDelete = [...selectedIds];
+		const deletedActive = Boolean(activeId && idsToDelete.includes(activeId));
+		setBulkDeleting(true);
+		setConfirmingBulkDelete(false);
+		setActionError(null);
+		try {
+			for (const id of idsToDelete) {
+				await deleteConversation(id);
+			}
+			exitSelectMode();
+			if (deletedActive) {
+				setActiveConversationId(null);
+				onNavigate?.();
+			}
+		} catch (error) {
+			showError(error);
+		} finally {
+			setBulkDeleting(false);
 		}
 	}
 
@@ -229,6 +293,39 @@ export function ConversationList({
 		}
 
 		const archived = conversation.archivedAt != null;
+		const isSelected = selectMode && selectedIds.includes(conversation.id);
+		if (selectMode) {
+			return (
+				<li
+					key={conversation.id}
+					className={cn(
+						"flex h-9 items-center rounded-lg transition-colors",
+						isSelected
+							? "bg-[var(--sidebar-active)] text-foreground"
+							: "text-sidebar-foreground/90 hover:bg-[var(--sidebar-hover)] hover:text-foreground",
+					)}
+				>
+					<button
+						type="button"
+						aria-pressed={isSelected}
+						onClick={() => toggleSelected(conversation.id)}
+						className="flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/30"
+					>
+						<span
+							className={cn(
+								"inline-flex size-4 shrink-0 items-center justify-center rounded border transition-colors",
+								isSelected
+									? "border-foreground bg-foreground text-background"
+									: "border-muted-foreground/50 bg-transparent",
+							)}
+						>
+							{isSelected ? <Check className="size-3" strokeWidth={2.75} /> : null}
+						</span>
+						<span className="truncate">{conversation.title}</span>
+					</button>
+				</li>
+			);
+		}
 		return (
 			<li
 				key={conversation.id}
@@ -305,6 +402,13 @@ export function ConversationList({
 						>
 							<Pencil className="mr-2 size-4" />
 							Rename
+						</DropdownMenuItem>
+						<DropdownMenuItem
+							className="rounded-lg px-2.5 py-2 text-[13px]"
+							onSelect={() => enterSelectMode(conversation.id)}
+						>
+							<CheckSquare className="mr-2 size-4" />
+							Select chats
 						</DropdownMenuItem>
 						<DropdownMenuItem
 							className="rounded-lg px-2.5 py-2 text-[13px]"
@@ -385,12 +489,73 @@ export function ConversationList({
 		);
 	}
 
+	const allSelected =
+		visible.length > 0 && visible.every((c) => selectedIds.includes(c.id));
+
 	return (
 		<nav
 			aria-label="Conversation history"
 			data-testid="conversation-list"
 			className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-2"
 		>
+			{selectMode ? (
+				<div className="sticky top-0 z-10 mb-1.5 flex items-center justify-between gap-1 rounded-xl border border-border bg-[var(--surface-popover)] px-2 py-1.5 shadow-sm">
+					{confirmingBulkDelete ? (
+						<>
+							<span className="truncate text-[12px] font-medium text-red-500">
+								Delete {selectedIds.length}?
+							</span>
+							<div className="flex shrink-0 items-center gap-1">
+								<button
+									type="button"
+									disabled={bulkDeleting}
+									onClick={() => void handleBulkDelete()}
+									className="rounded-md bg-red-500 px-2 py-0.5 text-[11.5px] font-medium text-white hover:bg-red-600 disabled:opacity-50"
+								>
+									{bulkDeleting ? "…" : "Delete"}
+								</button>
+								<button
+									type="button"
+									onClick={() => setConfirmingBulkDelete(false)}
+									className="rounded-md px-1.5 py-0.5 text-[11.5px] text-muted-foreground hover:bg-muted"
+								>
+									Cancel
+								</button>
+							</div>
+						</>
+					) : (
+						<>
+							<button
+								type="button"
+								onClick={toggleSelectAll}
+								className="rounded-md px-1.5 py-0.5 text-[12px] font-medium text-foreground hover:bg-[var(--sidebar-hover)]"
+							>
+								{allSelected ? "None" : "All"} ({selectedIds.length})
+							</button>
+							<div className="flex shrink-0 items-center gap-1">
+								<button
+									type="button"
+									disabled={selectedIds.length === 0 || bulkDeleting}
+									onClick={() => setConfirmingBulkDelete(true)}
+									className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[12px] font-medium text-red-500 hover:bg-red-500/10 disabled:opacity-40"
+								>
+									<Trash2 className="size-3.5" />
+									Delete
+								</button>
+								<button
+									type="button"
+									onClick={exitSelectMode}
+									aria-label="Exit select mode"
+									title="Done"
+									className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-[var(--sidebar-hover)] hover:text-foreground"
+								>
+									<X className="size-3.5" />
+								</button>
+							</div>
+						</>
+					)}
+				</div>
+			) : null}
 			{errorAlert}
 			{pinnedItems.length > 0 ? (
 				<div className="mb-3">

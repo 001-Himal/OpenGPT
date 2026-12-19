@@ -277,9 +277,13 @@ export function createOpenAICompatibleAdapter(
 							...(m.tool_calls ? { tool_calls: m.tool_calls } : {}),
 						})),
 						...(req.tools && req.tools.length > 0 ? { tools: req.tools } : {}),
-						...(req.reasoningEffort
-							? { reasoning: { effort: req.reasoningEffort } }
-							: {}),
+						...(req.reasoningEffort === "none"
+							? id === "openrouter"
+								? { reasoning: { enabled: false } }
+								: {}
+							: req.reasoningEffort
+								? { reasoning: { effort: req.reasoningEffort } }
+								: {}),
 						...(req.temperature !== undefined
 							? { temperature: req.temperature }
 							: {}),
@@ -329,6 +333,7 @@ export function createOpenAICompatibleAdapter(
 			const toolCallMap = new Map<number, ToolCallItem>();
 			let resolvedModelId = req.modelId;
 			let emittedResolved = false;
+			let finishReason: string | undefined;
 
 			try {
 				while (true) {
@@ -346,6 +351,7 @@ export function createOpenAICompatibleAdapter(
 							model?: string;
 							error?: { message?: string; code?: number | string };
 							choices?: Array<{
+								finish_reason?: string | null;
 								delta?: {
 									content?: string | null;
 									reasoning_content?: string | null;
@@ -392,7 +398,11 @@ export function createOpenAICompatibleAdapter(
 							yield { type: "model-resolved", modelId: parsed.model };
 						}
 
-						const delta = parsed.choices?.[0]?.delta;
+						const choice = parsed.choices?.[0];
+						if (choice?.finish_reason) {
+							finishReason = choice.finish_reason;
+						}
+						const delta = choice?.delta;
 						if (Array.isArray(delta?.tool_calls)) {
 							for (const tc of delta.tool_calls) {
 								const idx = tc.index ?? 0;
@@ -433,7 +443,12 @@ export function createOpenAICompatibleAdapter(
 			if (pendingTools.length > 0) {
 				yield { type: "tool-calls", calls: pendingTools };
 			}
-			yield { type: "done", modelId: resolvedModelId, userMessageId: "" };
+			yield {
+				type: "done",
+				modelId: resolvedModelId,
+				userMessageId: "",
+				...(finishReason ? { finishReason } : {}),
+			};
 		},
 	};
 }

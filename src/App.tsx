@@ -572,27 +572,40 @@ export function App() {
 	}): Promise<void> => {
 		setHomeError(null);
 		if (temporaryChat) {
-			addTempMessage({
+			const userMsg = {
 				id: globalThis.crypto.randomUUID(),
-				role: "user",
+				role: "user" as const,
 				text,
 				createdAt: Date.now(),
-			});
-			setTempStreamingText(
-				`Temporary chat (not saved to local SQLite):\n\nYou asked: "${text}".`,
-			);
-			window.setTimeout(() => {
-				const final = useUiStore.getState().tempStreamingText;
-				if (final) {
-					addTempMessage({
-						id: globalThis.crypto.randomUUID(),
-						role: "assistant",
-						text: final,
-						createdAt: Date.now(),
-					});
-					setTempStreamingText(null);
-				}
-			}, 120);
+			};
+			const prior = useUiStore.getState().tempMessages;
+			addTempMessage(userMsg);
+			setTempStreamingText("Thinking…");
+			try {
+				const res = await getDesktopApi().sendTempChat({
+					providerId: settings?.defaultProviderId ?? undefined,
+					modelId: settings?.defaultModelId ?? undefined,
+					mode,
+					messages: [...prior, userMsg].map((m) => ({
+						role: m.role,
+						content: m.text,
+					})),
+				});
+				addTempMessage({
+					id: globalThis.crypto.randomUUID(),
+					role: "assistant",
+					text: res.text,
+					createdAt: Date.now(),
+				});
+			} catch (err) {
+				setHomeError(
+					err instanceof Error
+						? err.message
+						: "Temporary chat request failed.",
+				);
+			} finally {
+				setTempStreamingText(null);
+			}
 			return;
 		}
 

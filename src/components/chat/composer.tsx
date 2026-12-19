@@ -37,6 +37,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useDictation } from "@/hooks/use-speech";
 import { getDesktopApi } from "@/lib/desktop";
+import { matchSlashCommands, type SlashCommandDef } from "@/lib/slash-commands";
 import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chat-store";
 import { useSettingsStore } from "@/stores/settings-store";
@@ -190,6 +191,8 @@ export function Composer({
 	const openCanvas = useUiStore((s) => s.openCanvas);
 	const openSettings = useUiStore((s) => s.openSettings);
 	const openFilePreview = useUiStore((s) => s.openFilePreview);
+	const setActiveView = useUiStore((s) => s.setActiveView);
+	const setActiveConversationId = useUiStore((s) => s.setActiveConversationId);
 	const quotedText = useUiStore((s) => s.quotedText);
 	const setQuotedText = useUiStore((s) => s.setQuotedText);
 	const setVoiceOpen = useUiStore((s) => s.setVoiceOpen);
@@ -202,7 +205,45 @@ export function Composer({
 	const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
 	const [dragOver, setDragOver] = useState(false);
 	const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+	const [slashDismissed, setSlashDismissed] = useState(false);
+	const [slashActiveIdx, setSlashActiveIdx] = useState(0);
 	const fileInputRef = useRef<HTMLInputElement>(null);
+
+	const slashMatches = slashDismissed ? [] : matchSlashCommands(text);
+	const showSlashMenu = slashMatches.length > 0;
+	const clampedSlashIdx =
+		slashMatches.length > 0 ? slashActiveIdx % slashMatches.length : 0;
+
+	const runSlashCommand = (cmd: SlashCommandDef) => {
+		setSlashDismissed(false);
+		setSlashActiveIdx(0);
+		if (cmd.action.type === "mode") {
+			setComposerMode(
+				composerMode === cmd.action.mode ? "default" : cmd.action.mode,
+			);
+			setText("");
+		} else if (cmd.action.type === "insert") {
+			setText(cmd.action.template);
+		} else if (cmd.action.type === "view") {
+			setText("");
+			if (cmd.action.view === "canvas") {
+				setComposerMode("canvas");
+				openCanvas();
+			} else if (cmd.action.view === "settings") {
+				openSettings("general");
+			} else {
+				setActiveView(cmd.action.view);
+			}
+		} else if (cmd.action.type === "new-chat") {
+			setText("");
+			setActiveView("chat");
+			setActiveConversationId(null);
+		} else if (cmd.action.type === "clear") {
+			setText("");
+			setComposerMode("default");
+			setQuotedText(null);
+		}
+	};
 
 	useEffect(() => {
 		if (initialText) setText(initialText);
@@ -328,6 +369,33 @@ export function Composer({
 
 	const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
 		if (event.nativeEvent.isComposing) return;
+		if (showSlashMenu) {
+			if (event.key === "ArrowDown") {
+				event.preventDefault();
+				setSlashActiveIdx((prev) => (prev + 1) % slashMatches.length);
+				return;
+			}
+			if (event.key === "ArrowUp") {
+				event.preventDefault();
+				setSlashActiveIdx(
+					(prev) => (prev - 1 + slashMatches.length) % slashMatches.length,
+				);
+				return;
+			}
+			if (event.key === "Escape") {
+				event.preventDefault();
+				setSlashDismissed(true);
+				return;
+			}
+			if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
+				const selected = slashMatches[clampedSlashIdx];
+				if (selected) {
+					event.preventDefault();
+					runSlashCommand(selected);
+					return;
+				}
+			}
+		}
 		if (event.key !== "Enter") return;
 		if (enterToSend) {
 			if (!event.shiftKey) {
@@ -472,12 +540,60 @@ export function Composer({
 					</div>
 				) : null}
 
+				{/* Floating slash commands palette */}
+				{showSlashMenu ? (
+					<div
+						role="listbox"
+						aria-label="Slash commands"
+						className="mb-2 max-h-60 overflow-y-auto rounded-2xl border border-[var(--popover-border)] bg-[var(--surface-popover)] p-1.5 shadow-xl"
+					>
+						{slashMatches.map((cmd, idx) => {
+							const active = idx === clampedSlashIdx;
+							return (
+								<button
+									key={cmd.id}
+									type="button"
+									role="option"
+									aria-selected={active}
+									onMouseEnter={() => setSlashActiveIdx(idx)}
+									onMouseDown={(e) => {
+										e.preventDefault();
+										runSlashCommand(cmd);
+									}}
+									className={cn(
+										"flex w-full items-center justify-between gap-3 rounded-xl px-2.5 py-1.5 text-left transition-colors",
+										active
+											? "bg-[var(--sidebar-active)] text-foreground"
+											: "text-foreground/90 hover:bg-[var(--sidebar-hover)]",
+									)}
+								>
+									<div className="flex min-w-0 items-center gap-2">
+										<code className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[11.5px] font-semibold text-foreground">
+											{cmd.command}
+										</code>
+										<span className="truncate text-[12.5px] text-muted-foreground">
+											{cmd.description}
+										</span>
+									</div>
+									<span className="shrink-0 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/75">
+										{cmd.category}
+									</span>
+								</button>
+							);
+						})}
+					</div>
+				) : null}
+
 				{/* Top row: auto-growing textarea */}
 				<PromptInputTextarea
 					value={text}
-					onChange={(e) => setText(e.target.value)}
+					onChange={(e) => {
+						setText(e.target.value);
+						setSlashDismissed(false);
+						setSlashActiveIdx(0);
+					}}
 					onKeyDown={handleKeyDown}
-					placeholder="Message OpenGPT"
+					placeholder="Message OpenGPT (type / for commands)"
 					aria-label="Message OpenGPT"
 				/>
 

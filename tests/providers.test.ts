@@ -199,7 +199,12 @@ describe("streamDesktopChat", () => {
 				type: "usage",
 				usage: { promptTokens: 5, completionTokens: 2, totalTokens: 7 },
 			},
-			{ type: "done", modelId: "mock-model", userMessageId: "" },
+			{
+				type: "done",
+				modelId: "mock-model",
+				userMessageId: "",
+				finishReason: "stop",
+			},
 		]);
 	});
 });

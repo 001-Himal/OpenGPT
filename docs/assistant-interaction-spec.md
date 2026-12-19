@@ -64,7 +64,10 @@ Disabling a toggle both removes its tool from the active LLM call (`getEnabledDe
 
 | Capability | Status | Where / Notes |
 |---|---|---|
-| Streaming chat, model switching, Auto-router On/Off, retry countdowns, unlimited blacklist | **Done** | `electron/main.ts`, `electron/opencode.ts`, `src/components/chat/model-selector.tsx` |
+| Streaming chat, model switching, Auto-router On/Off, retry countdowns, unlimited blacklist, Think ON/OFF, tool-loop caps & synthesis recovery | **Done** | `electron/main.ts`, `electron/opencode.ts`, `electron/stream-recovery.ts`, `src/components/chat/model-selector.tsx` |
+| Real incognito Temporary Chat (`chat:temp`, zero DB / Brain reads or writes) | **Done** | `electron/main.ts`, `electron/preload.ts`, `src/App.tsx` |
+| `/` slash commands palette & multi-select bulk chat delete | **Done** | `src/lib/slash-commands.ts`, `src/components/chat/composer.tsx`, `src/components/sidebar/conversation-list.tsx` |
+| Scroll-up-safe streaming (main thread + Thought drawer) | **Done** | `src/components/chat/message-list.tsx`, `src/components/chat/message-item.tsx` |
 | Intent classifier, dynamic system spec & 14 Personalization toggles + Custom instructions | **Done** | `electron/interaction-engine.ts`, `src/lib/assistant-prefs.ts`, `src/components/modals/settings-modal.tsx` |
 | Markdown, GFM, KaTeX math, Shiki code (Copy + Canvas + SVG preview) | **Done** | `src/components/ai-elements/response.tsx`, `src/components/ui-blocks/code-block.tsx` |
 | Zero-gap 6-col Bento grid + creamy pastel numbered pills + zero horizontal scroll | **Done** | `src/lib/bento-layout.ts`, `src/components/ui-blocks/bento-block.tsx`, `src/index.css` |
@@ -74,7 +77,7 @@ Disabling a toggle both removes its tool from the active LLM call (`getEnabledDe
 | Mermaid diagrams (safe sandboxed SVG data URI, Source/Diagram toggle, Canvas) | **Done** | `src/components/ui-blocks/mermaid-block.tsx` |
 | Interactive OpenStreetMap maps (pan/zoom, pastel pins, route polyline, stop list) | **Done** | `src/components/ui-blocks/map-block.tsx` |
 | Web reference image search (Wikimedia Commons + Openverse) + attributed Lightbox gallery | **Done** | `electron/search.ts`, `electron/tools.ts`, `src/components/ui-blocks/image-gallery-block.tsx` |
-| 3-layer Second Brain (working/persistent/episodic) + Hybrid RAG + Brain Chat + Neural Graph | **Done** | `electron/brain.ts`, `electron/db.ts`, `src/components/brain/` |
+| Unified two-tier Second Brain (Main vs Temporary), gated cross-chat RAG, cascade chat delete, Brain Chat fallback & Neural Graph | **Done** | `electron/brain.ts`, `electron/db.ts`, `src/components/brain/` |
 | Local PDF/DOCX/PPTX/XLSX/text parsing + Attachment Preview + Multimodal image vision | **Done** | `electron/files.ts`, `src/components/ui/file-preview-modal.tsx` |
 | Sandboxed JS VM (`run_code`), isolated Python (`run_python`) + recursive-descent `calculate` | **Done** | `electron/tools.ts` (stripped secrets, `-I` isolated Python, 4s timeout) |
 | Spaced-repetition mastery tracker (SM-2-lite) + due-review Brain recall | **Done** | `electron/db.ts` (`study_mastery`), `interactive-block.tsx`, `brain-view.tsx` |

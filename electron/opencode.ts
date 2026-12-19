@@ -669,6 +669,8 @@ async function* streamViaServerSse(
 	const queue: StreamEvent[] = [];
 	let wake: (() => void) | null = null;
 	let finished = false;
+	let sawText = false;
+	let sawError = false;
 
 	const push = (ev: StreamEvent) => {
 		queue.push(ev);
@@ -737,6 +739,7 @@ async function* streamViaServerSse(
 							case "session.text.delta": {
 								const d = ev.data?.delta ?? "";
 								if (d) {
+									sawText = true;
 									push({ type: "text-delta", text: d });
 								}
 								break;
@@ -773,6 +776,7 @@ async function* streamViaServerSse(
 									ev.data?.error?.status === 429 ||
 									msg.includes("429") ||
 									lower.includes("limit reached");
+								sawError = true;
 								push({
 									type: "error",
 									code: isRate ? "rate_limited" : "provider_error",
@@ -788,7 +792,16 @@ async function* streamViaServerSse(
 							case "session.execution.succeeded":
 							case "session.execution.interrupted":
 							case "session.idle": {
-								push({ type: "done", modelId: req.modelId, userMessageId: "" });
+								if (!sawText && !sawError && !req.signal?.aborted) {
+									push({
+										type: "error",
+										code: "provider_error",
+										message: `OpenCode model "${req.modelId}" finished without returning answer text.`,
+										retryable: true,
+									});
+								} else {
+									push({ type: "done", modelId: req.modelId, userMessageId: "" });
+								}
 								finished = true;
 								return;
 							}
@@ -837,9 +850,17 @@ async function* streamViaServerSse(
 			signal: sseCtrl.signal,
 		});
 
-		const promptText = req.messages
-			.map((m) => `${m.role.toUpperCase()}: ${stringifyMessageContent(m.content)}`)
-			.join("\n\n");
+		const reasoningHint =
+			req.reasoningEffort === "none"
+				? "SYSTEM: Think mode is OFF. Answer directly without extended internal monologue or <think> tags.\n\n"
+				: req.reasoningEffort === "high"
+					? "SYSTEM: Think mode is ON. Reason carefully, then always provide the complete final answer.\n\n"
+					: "";
+		const promptText =
+			reasoningHint +
+			req.messages
+				.map((m) => `${m.role.toUpperCase()}: ${stringifyMessageContent(m.content)}`)
+				.join("\n\n");
 
 		const promptRes = await fetch(
 			`${srv.baseUrl}/api/session/${sessionId}/prompt${dirQuery}`,

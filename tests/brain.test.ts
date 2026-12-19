@@ -116,6 +116,15 @@ describe("Second Brain System (nested categories, contradictions, auto-prune, ch
 		const snap = buildBrainPromptSnapshot(db, "Jalandhar Masala Dosa CRT", "conv-new");
 		expect(snap.brainSection).toContain("Jalandhar");
 		expect(snap.brainSection).toContain("Masala Dosa");
-		expect(snap.crossChatSection).toContain("Study & Bio");
+		// Unrelated/standalone query should NOT dump previous chat summaries
+		expect(snap.crossChatSection).toBeNull();
+
+		// Explicit recall query SHOULD include previous chat summaries & RAG
+		const recallSnap = buildBrainPromptSnapshot(
+			db,
+			"What did we discuss in my previous chat about CRT?",
+			"conv-new",
+		);
+		expect(recallSnap.crossChatSection).toContain("Study & Bio");
 	});
 });

@@ -73,7 +73,7 @@ export interface ChatRequest {
 	tools?: ToolDefinition[];
 	signal?: AbortSignal;
 	temperature?: number;
-	reasoningEffort?: "high" | "medium" | "low";
+	reasoningEffort?: "high" | "medium" | "low" | "none";
 }
 
 export interface StreamUsage {
@@ -116,6 +116,7 @@ export type StreamEvent =
 			type: "done";
 			usage?: StreamUsage;
 			modelId: string;
+			finishReason?: string;
 			fallbackFrom?: string;
 			/** R5 (Task 6): id of the persisted user row for this turn. */
 			userMessageId: string;

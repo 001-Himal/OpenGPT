@@ -65,6 +65,14 @@ All user data stays strictly on this Windows machine (existing `%APPDATA%\himal-
    - Upgraded **Settings → Personalization** with Response length, Default persona, active profile preview, Reset defaults, and 14 behavior/UI/tool/memory toggles.
    - Added `search_images` (Wikimedia Commons + Openverse keyless attributed image search), `ImageGalleryBlock` (with Lightbox), `MermaidBlock` (sandboxed SVG data URI), and `MapBlock` (interactive OpenStreetMap slippy tile map with pins & route polylines).
    - Added `docs/assistant-interaction-spec.md` with the adapted system specification and honest completion matrix.
+9. **Production Hardening, Think Toggle, Brain Privacy, UX & Build Polish (2026-12-19):**
+   - **Stream & Tool-Loop Recovery (`electron/stream-recovery.ts`, `electron/main.ts`, `src/lib/providers/openai-compatible.ts`):** Added `finishReason` capture, runaway-reasoning abort (`14,000` chars Think ON / `3,500` Think OFF), tool execution caps (`4`/round, `10`/turn), `truncateToolResultJson` (`4,500` chars), forced no-tools synthesis pass for reasoning-only and preamble-only blank post-tool rounds, and `roundBody` preservation in `tool_calls` turns.
+   - **Think Toggle & Provider Accuracy (`electron/main.ts`, `electron/providers.ts`, `electron/opencode.ts`):** Think OFF explicitly sends `reasoning: { enabled: false }` on OpenRouter with a direct-answer instruction; OpenRouter free catalog respects `supported_parameters` (`toolCalling`) without `|| true`; OpenCode detects empty-idle silent completes and honors Think mode directives.
+   - **Real Incognito Temporary Chat (`chat:temp`):** Replaced the mock echo stub in `src/App.tsx` with a real zero-persistence, zero-Brain IPC stream (`electron/main.ts`, `electron/preload.ts`, `src/lib/desktop.ts`).
+   - **Brain Chat Auto-Refresh & Fallback (`electron/brain.ts`, `src/components/brain/brain-chat-modal.tsx`):** Auto-retries `fetchModels(true)` on empty cache, adds Refresh button & error states, uses `reasoningEffort: "none"`, synthesizes reasoning-only replies, and falls back across up to 2 healthy models.
+   - **Cross-Chat Isolation, Two-Tier Second Brain & Cascade Delete (`electron/db.ts`, `electron/brain.ts`, `electron/tools.ts`, `electron/main.ts`):** Strictly scoped `searchRag` FTS5, vector, and recency queries to `conversationId` & `sourceTypes`; seeded `temporary` (**Temporary Brain**) tier; restricted default Main Brain injection to core profile categories (`identity`, `language`, `preferences/*`, `food`, `people`) while gating `projects/*`, `decisions`, `focus`, `conversation_summaries`, and `search_memories` behind explicit recall/match; skipped low-importance summaries & empty-body Dreaming; cascaded `deleteConversation` across `brain_entries`, `memories`, `rag_chunks`, `rag_chunks_fts`, and `conversation_summaries` with disk sync.
+   - **Scroll Lock, Multi-Select Delete & Slash Commands (`src/components/chat/message-list.tsx`, `src/components/chat/message-item.tsx`, `src/components/sidebar/conversation-list.tsx`, `src/components/chat/composer.tsx`, `src/lib/slash-commands.ts`):** Fixed upward scroll-fight during streaming in both the chat thread and inner Thought box; added **Select chats** multi-select bulk delete in the sidebar `...` menu; added a keyboard-navigable `/` slash commands palette (18 commands).
+   - **ESM Configs & Bundle Code-Splitting (`vite.config.mts`, `vitest.config.mts`):** Migrated configs to `.mts` (eliminating Vite/Vitest ESM CJS warnings) and added Rolldown vendor chunk splitting (`vendor-react`, `vendor-openui`, `vendor-charts`, `vendor-katex`, `vendor-markdown`, `vendor-motion`, `vendor-radix`).
 
 ---
 
@@ -77,7 +85,7 @@ npm install
 # TypeScript strict check
 npx tsc --noEmit
 
-# Run Vitest unit & SQLite/RAG/provider tests (9 test files, 49 tests)
+# Run Vitest unit & SQLite/RAG/provider tests (12 test files, 65 tests)
 npm test
 
 # Run the Electron desktop app in dev mode (Vite HMR + Electron main)

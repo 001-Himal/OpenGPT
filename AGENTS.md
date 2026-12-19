@@ -9,7 +9,7 @@
 | Task | Command |
 |---|---|
 | TypeScript check | `npx tsc --noEmit` |
-| Run all tests (9 files, 50 tests) | `npm test` |
+| Run all tests (12 files, 65 tests) | `npm test` |
 | Run single test file | `npx vitest run tests/db.test.ts` |
 | Dev mode (Vite HMR + Electron) | `npm run dev` |
 | Production build (`dist/` + `dist-electron/`) | `npm run build` |
@@ -29,6 +29,7 @@
 
 ## Key Conventions
 - Renderer stays sandboxed; all persistence, keys, search, speech, and LLM HTTP live in `electron/` exposed via `electron/preload.ts` (`window.himal`).
+- Vite/Vitest configs use `.mts` (`vite.config.mts`, `vitest.config.mts`) for clean native ESM loading, with Rolldown vendor chunk splitting in `vite.config.mts`.
 - Override data directory in isolated smoke runs via `HIMAL_DATA_DIR=<tempDir>` and pass `--user-data-dir=<tempDir>` to Electron.
 - Never render model output with `dangerouslySetInnerHTML`; validate persisted/rendered blocks through Zod (`ContentBlockSchema` in `src/lib/blocks.ts`).
 - Keep OpenCode casual-chat sessions sandboxed (`%TEMP%\opengpt-opencode-chat`) with workspace tools disabled unless explicitly toggled.

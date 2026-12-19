@@ -5,6 +5,7 @@ import {
 	Check,
 	ChevronDown,
 	Loader2,
+	RefreshCw,
 	Send,
 	Trash2,
 	X,
@@ -65,48 +66,65 @@ export function BrainChatModal({
 	const [selectedKey, setSelectedKey] = useState<string>(loadSavedBrainModel);
 	const [pickerOpen, setPickerOpen] = useState(false);
 	const [pickerQuery, setPickerQuery] = useState("");
+	const [loadingModels, setLoadingModels] = useState(false);
+	const [modelLoadError, setModelLoadError] = useState<string | null>(null);
 	const [messages, setMessages] = useState<BrainChatMessage[]>([]);
 	const [input, setInput] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const listEndRef = useRef<HTMLDivElement>(null);
 
-	useEffect(() => {
-		if (!open) return;
-		let cancelled = false;
+	const loadModels = async (refresh = false) => {
 		const blacklist = settings?.blacklistedModels ?? [];
-		fetchModels()
-			.then((res) => {
-				if (cancelled) return;
-				const enabled = res.models.filter((m) => {
+		setLoadingModels(true);
+		setModelLoadError(null);
+		try {
+			let res = await fetchModels(refresh);
+			let enabled = res.models.filter((m) => {
+				if (!m.enabled) return false;
+				const full = `${m.providerId}:${m.id}`;
+				return !blacklist.includes(full) && !blacklist.includes(m.id);
+			});
+			// If cached catalog returned 0 enabled models, force one live refresh
+			if (enabled.length === 0 && !refresh) {
+				res = await fetchModels(true);
+				enabled = res.models.filter((m) => {
 					if (!m.enabled) return false;
 					const full = `${m.providerId}:${m.id}`;
 					return !blacklist.includes(full) && !blacklist.includes(m.id);
 				});
-				setProviders(res.providers);
-				setModels(enabled);
-				setSelectedKey((prev) => {
-					if (prev && enabled.some((m) => `${m.providerId}:${m.id}` === prev)) {
-						return prev;
-					}
-					const saved = loadSavedBrainModel();
-					if (saved && enabled.some((m) => `${m.providerId}:${m.id}` === saved)) {
-						return saved;
-					}
-					const defMatch = enabled.find(
-						(m) =>
-							m.providerId === settings?.defaultProviderId &&
-							m.id === settings?.defaultModelId,
-					);
-					const chosen =
-						defMatch ?? enabled.find((m) => m.isFree) ?? enabled[0];
-					return chosen ? `${chosen.providerId}:${chosen.id}` : "";
-				});
-			})
-			.catch(() => undefined);
-		return () => {
-			cancelled = true;
-		};
+			}
+			setProviders(res.providers);
+			setModels(enabled);
+			setSelectedKey((prev) => {
+				if (prev && enabled.some((m) => `${m.providerId}:${m.id}` === prev)) {
+					return prev;
+				}
+				const saved = loadSavedBrainModel();
+				if (saved && enabled.some((m) => `${m.providerId}:${m.id}` === saved)) {
+					return saved;
+				}
+				const defMatch = enabled.find(
+					(m) =>
+						m.providerId === settings?.defaultProviderId &&
+						m.id === settings?.defaultModelId,
+				);
+				const chosen =
+					defMatch ?? enabled.find((m) => m.isFree) ?? enabled[0];
+				return chosen ? `${chosen.providerId}:${chosen.id}` : "";
+			});
+		} catch (err) {
+			setModelLoadError(
+				err instanceof Error ? err.message : "Failed to load models.",
+			);
+		} finally {
+			setLoadingModels(false);
+		}
+	};
+
+	useEffect(() => {
+		if (!open) return;
+		void loadModels(false);
 	}, [open, settings?.blacklistedModels, settings?.defaultProviderId, settings?.defaultModelId]);
 
 	useEffect(() => {
@@ -211,15 +229,36 @@ export function BrainChatModal({
 								align="start"
 								className="z-[60] max-h-[60vh] w-80 overflow-y-auto rounded-2xl border-[var(--popover-border)] bg-[var(--surface-popover)] p-2 shadow-2xl"
 							>
-								<input
-									type="search"
-									value={pickerQuery}
-									onChange={(e) => setPickerQuery(e.target.value)}
-									placeholder="Search enabled models…"
-									aria-label="Search Brain Chat models"
-									className="sticky top-0 z-10 mb-2 w-full rounded-xl border border-border bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
-								/>
-								{models.length === 0 ? (
+								<div className="sticky top-0 z-10 mb-2 flex items-center gap-1.5 bg-[var(--surface-popover)]">
+									<input
+										type="search"
+										value={pickerQuery}
+										onChange={(e) => setPickerQuery(e.target.value)}
+										placeholder="Search enabled models…"
+										aria-label="Search Brain Chat models"
+										className="min-w-0 flex-1 rounded-xl border border-border bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+									/>
+									<button
+										type="button"
+										disabled={loadingModels}
+										onClick={() => void loadModels(true)}
+										title="Refresh models"
+										aria-label="Refresh models"
+										className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground transition-colors hover:bg-[var(--sidebar-hover)] hover:text-foreground disabled:opacity-40"
+									>
+										<RefreshCw className={cn("size-3.5", loadingModels && "animate-spin")} />
+									</button>
+								</div>
+								{modelLoadError ? (
+									<p className="px-2 py-2 text-xs text-rose-500">
+										{modelLoadError}
+									</p>
+								) : null}
+								{loadingModels && models.length === 0 ? (
+									<p className="px-2 py-3 text-xs text-muted-foreground">
+										Loading enabled models…
+									</p>
+								) : models.length === 0 ? (
 									<p className="px-2 py-3 text-xs text-muted-foreground">
 										No enabled models found. Check Settings → Providers &amp; Keys.
 									</p>

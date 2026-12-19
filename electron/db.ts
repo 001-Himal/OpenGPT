@@ -690,9 +690,7 @@ export class LocalDatabase {
 				params.push(opts.projectId);
 			}
 			if (opts?.conversationId && !opts?.projectId) {
-				filters.push(
-					"(c.conversation_id = ? OR c.source_type IN ('memory', 'brain_entry', 'chat_message'))",
-				);
+				filters.push("c.conversation_id = ?");
 				params.push(opts.conversationId);
 			}
 			if (opts?.sourceTypes && opts.sourceTypes.length > 0) {
@@ -746,9 +744,7 @@ export class LocalDatabase {
 				scopeFilters.push("project_id = ?");
 				scopeParams.push(opts.projectId);
 			} else if (opts?.conversationId) {
-				scopeFilters.push(
-					"(conversation_id = ? OR source_type IN ('memory', 'brain_entry', 'chat_message'))",
-				);
+				scopeFilters.push("conversation_id = ?");
 				scopeParams.push(opts.conversationId);
 			}
 			if (opts?.sourceTypes && opts.sourceTypes.length > 0) {
@@ -823,21 +819,29 @@ export class LocalDatabase {
 
 		// 3) Recency fallback within scoped project/conversation if FTS + vector had no hits
 		if (opts?.projectId || opts?.conversationId) {
-			const where = opts.projectId
-				? "project_id = ?"
-				: "conversation_id = ?";
-			const val = (opts.projectId ?? opts.conversationId)!;
+			const fallbackFilters: string[] = [
+				opts.projectId ? "project_id = ?" : "conversation_id = ?",
+			];
+			const fallbackParams: Array<string | number> = [
+				(opts.projectId ?? opts.conversationId)!,
+			];
+			if (opts.sourceTypes && opts.sourceTypes.length > 0) {
+				const ph = opts.sourceTypes.map(() => "?").join(",");
+				fallbackFilters.push(`source_type IN (${ph})`);
+				fallbackParams.push(...opts.sourceTypes);
+			}
+			fallbackParams.push(limit);
 			const rows = this.db
 				.prepare(
 					`SELECT id AS chunkId, source_type AS sourceType, project_id AS projectId,
 					        conversation_id AS conversationId, file_id AS fileId,
 					        title, content
 					 FROM rag_chunks
-					 WHERE ${where}
+					 WHERE ${fallbackFilters.join(" AND ")}
 					 ORDER BY created_at DESC, chunk_index ASC
 					 LIMIT ?`,
 				)
-				.all(val, limit) as Array<Record<string, unknown>>;
+				.all(...fallbackParams) as Array<Record<string, unknown>>;
 			return rows.map((r) => ({
 				chunkId: String(r.chunkId),
 				sourceType: String(r.sourceType) as RagHit["sourceType"],
@@ -1004,6 +1008,37 @@ export class LocalDatabase {
 	}
 
 	deleteConversation(id: string): void {
+		// Cascade delete Second Brain entries & their RAG chunks sourced from this chat
+		const linkedEntries = this.db
+			.prepare("SELECT id FROM brain_entries WHERE source_conversation_id = ?")
+			.all(id) as Array<{ id: string }>;
+		for (const entry of linkedEntries) {
+			this.db
+				.prepare(
+					"DELETE FROM rag_chunks_fts WHERE chunk_id IN (SELECT id FROM rag_chunks WHERE file_id = ? AND source_type = 'brain_entry')",
+				)
+				.run(entry.id);
+			this.db
+				.prepare(
+					"DELETE FROM rag_chunks WHERE file_id = ? AND source_type = 'brain_entry'",
+				)
+				.run(entry.id);
+		}
+		this.db
+			.prepare("DELETE FROM brain_entries WHERE source_conversation_id = ?")
+			.run(id);
+		this.db
+			.prepare("DELETE FROM memories WHERE source_conversation_id = ?")
+			.run(id);
+		this.db
+			.prepare("DELETE FROM rag_chunks_fts WHERE conversation_id = ?")
+			.run(id);
+		this.db
+			.prepare("DELETE FROM rag_chunks WHERE conversation_id = ?")
+			.run(id);
+		this.db
+			.prepare("DELETE FROM conversation_summaries WHERE conversation_id = ?")
+			.run(id);
 		this.db
 			.prepare("DELETE FROM messages_fts WHERE conversation_id = ?")
 			.run(id);
@@ -1492,7 +1527,17 @@ export class LocalDatabase {
 		const countRow = this.db
 			.prepare("SELECT COUNT(*) AS cnt FROM brain_categories")
 			.get() as { cnt: number };
-		if (countRow.cnt > 0) return;
+		if (countRow.cnt > 0) {
+			// Ensure Temporary Brain tier exists on upgraded databases too
+			this.ensureBrainCategoryPath(
+				"temporary",
+				"Temporary Brain",
+				"#94a3b8",
+				"Transient notes & chat-scoped context (auto-deleted with its chat)",
+				99,
+			);
+			return;
+		}
 
 		const seeds: Array<{
 			path: string;
@@ -1515,6 +1560,7 @@ export class LocalDatabase {
 			{ path: "preferences/dislikes", name: "Dislikes & Avoid", color: "#ef4444", description: "Things to avoid", sortOrder: 2 },
 			{ path: "food", name: "Food & Drinks", color: "#f97316", description: "Favorite foods, diet, coffee/snacks & spots", sortOrder: 7 },
 			{ path: "people", name: "People & Circle", color: "#a855f7", description: "Friends, family, professors & teammates", sortOrder: 8 },
+			{ path: "temporary", name: "Temporary Brain", color: "#94a3b8", description: "Transient notes & chat-scoped context (auto-deleted with its chat)", sortOrder: 99 },
 		];
 		for (const s of seeds) {
 			this.ensureBrainCategoryPath(s.path, s.name, s.color, s.description, s.sortOrder);

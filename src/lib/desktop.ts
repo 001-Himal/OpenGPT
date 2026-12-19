@@ -241,6 +241,12 @@ export interface HimalDesktopApi {
 		editedFromId?: string | null;
 	}) => Promise<void>;
 	stopChat: (conversationId: string) => Promise<void>;
+	sendTempChat: (payload: {
+		providerId?: string | null;
+		modelId?: string | null;
+		mode?: string;
+		messages: Array<{ role: "user" | "assistant"; content: string }>;
+	}) => Promise<{ text: string; providerId: string; modelId: string }>;
 	onChatEvent: (listener: (ev: ChatStreamEvent) => void) => () => void;
 	parseFile: (payload: {
 		name: string;

@@ -212,13 +212,17 @@ export const DESKTOP_TOOLS: ToolDefinition[] = [
 	},
 ];
 
-export function getEnabledDesktopTools(prefs: AssistantPrefs): ToolDefinition[] {
+export function getEnabledDesktopTools(
+	prefs: AssistantPrefs,
+	allowCrossChatRecall = false,
+): ToolDefinition[] {
 	return DESKTOP_TOOLS.filter((tool) => {
 		const name = tool.function.name;
 		if (name === "web_search" || name === "fetch_webpage") return prefs.webSearchEnabled;
 		if (name === "search_images") return prefs.imageSearchEnabled;
 		if (name === "calculate" || name === "run_code" || name === "run_python") return prefs.codeToolsEnabled;
-		if (name === "search_memories" || name === "save_memory") return prefs.memoryEnabled;
+		if (name === "search_memories") return prefs.memoryEnabled && allowCrossChatRecall;
+		if (name === "save_memory") return prefs.memoryEnabled;
 		return true;
 	});
 }
@@ -650,6 +654,7 @@ export async function executeDesktopTool(
 		const hits = ctx.db.searchRag(query, {
 			projectId: projectOnly ? ctx.projectId : undefined,
 			conversationId: projectOnly ? undefined : ctx.conversationId,
+			sourceTypes: ["project_file", "chat_attachment"],
 			limit: 8,
 		});
 		return {

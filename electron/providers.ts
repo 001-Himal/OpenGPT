@@ -93,7 +93,7 @@ export function parseOpenRouterFreeModels(
 			capabilities: {
 				text: true,
 				streaming: true,
-				toolCalling: params.includes("tools") || true,
+				toolCalling: params.length === 0 ? true : params.includes("tools"),
 				...(vision ? { vision: true } : {}),
 				...(reasoning ? { reasoning: true } : {}),
 			},

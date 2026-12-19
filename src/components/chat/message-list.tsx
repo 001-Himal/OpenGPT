@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type WheelEvent } from "react";
 import { ArrowDown } from "lucide-react";
 
 import {
@@ -16,13 +16,13 @@ export interface MessageListProps {
 	conversationId: string;
 }
 
-const NEAR_BOTTOM_PX = 120;
-
 export function MessageList({ conversationId }: MessageListProps) {
 	const messages = useChatStore((s) => s.messagesById[conversationId]);
 	const streaming = useChatStore((s) => s.streaming);
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const firstLoadRef = useRef(true);
+	const stickToBottomRef = useRef(true);
+	const lastScrollTopRef = useRef(0);
 	const [showScrollBottom, setShowScrollBottom] = useState(false);
 
 	const sorted = useMemo(
@@ -151,14 +151,16 @@ export function MessageList({ conversationId }: MessageListProps) {
 
 	useEffect(() => {
 		firstLoadRef.current = true;
+		stickToBottomRef.current = true;
+		lastScrollTopRef.current = 0;
 	}, [conversationId]);
 
 	useEffect(() => {
 		const el = containerRef.current;
 		if (!el) return;
-		const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-		if (firstLoadRef.current || distance <= NEAR_BOTTOM_PX) {
+		if (firstLoadRef.current || stickToBottomRef.current) {
 			el.scrollTop = el.scrollHeight;
+			lastScrollTopRef.current = el.scrollTop;
 		}
 		firstLoadRef.current = false;
 	}, [
@@ -170,16 +172,29 @@ export function MessageList({ conversationId }: MessageListProps) {
 		isStreamingHere,
 	]);
 
+	const handleWheel = (e: WheelEvent<HTMLDivElement>) => {
+		if (e.deltaY < 0) {
+			stickToBottomRef.current = false;
+		}
+	};
+
 	const handleScroll = () => {
 		const el = containerRef.current;
 		if (!el) return;
 		const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+		if (el.scrollTop < lastScrollTopRef.current - 2) {
+			stickToBottomRef.current = false;
+		} else if (distance <= 28) {
+			stickToBottomRef.current = true;
+		}
+		lastScrollTopRef.current = el.scrollTop;
 		setShowScrollBottom(distance > 160);
 	};
 
 	const scrollToBottom = () => {
 		const el = containerRef.current;
 		if (!el) return;
+		stickToBottomRef.current = true;
 		el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
 	};
 
@@ -220,6 +235,7 @@ export function MessageList({ conversationId }: MessageListProps) {
 		<div className="relative flex min-h-0 flex-1 flex-col">
 			<Conversation
 				ref={containerRef}
+				onWheel={handleWheel}
 				onScroll={handleScroll}
 				className="min-h-0 flex-1"
 			>

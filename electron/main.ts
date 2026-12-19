@@ -39,6 +39,7 @@ import {
 	getBrainDir,
 	runBrainManagerChat,
 	runPostTurnBrainDream,
+	shouldIncludeCrossChatRecall,
 	syncBrainToDisk,
 } from "./brain";
 import { isModelBlacklisted, LocalDatabase } from "./db";
@@ -57,6 +58,17 @@ import {
 	LocalProviderKeyStore,
 	streamDesktopChat,
 } from "./providers";
+import {
+	decideEmptyBodyAction,
+	HARD_MAX_TOOL_ROUNDS,
+	MAX_ROUND_REASONING_CHARS,
+	MAX_THINK_OFF_REASONING_CHARS,
+	MAX_TOOL_CALLS_PER_ROUND,
+	MAX_TOTAL_TOOL_CALLS,
+	shouldAbortRunawayReasoning,
+	SYNTHESIS_NUDGE_TEXT,
+	truncateToolResultJson,
+} from "./stream-recovery";
 import { searchWebLocal } from "./search";
 import {
 	getSpeechStatus,
@@ -226,7 +238,15 @@ function registerIpc(): void {
 	ipcMain.handle("conversations:update", (_, id, patch) =>
 		db.updateConversation(id, patch),
 	);
-	ipcMain.handle("conversations:delete", (_, id) => db.deleteConversation(id));
+	ipcMain.handle("conversations:delete", (_, id) => {
+		db.deleteConversation(id);
+		try {
+			syncBrainToDisk(db, dataDir);
+		} catch {
+			// ignore disk sync failure
+		}
+		mainWindow?.webContents.send("desktop:command", "brain-updated");
+	});
 	ipcMain.handle("conversations:search", (_, query) =>
 		db.searchConversations(String(query ?? "")),
 	);
@@ -543,7 +563,6 @@ function registerIpc(): void {
 
 			const settings = db.getSettings();
 			const assistantPrefs = settings.assistantPrefs;
-			const enabledTools = getEnabledDesktopTools(assistantPrefs);
 			const activeMode = payload.mode ?? "default";
 			const intentPlan = classifyIntent(
 				payload.displayText,
@@ -552,20 +571,18 @@ function registerIpc(): void {
 			);
 			const project = conv.projectId ? db.getProject(conv.projectId) : null;
 			const projectFiles = conv.projectId ? db.listProjectFiles(conv.projectId) : [];
-			const memories = assistantPrefs.memoryEnabled ? db.listMemories() : [];
-			const memoryPrefix =
-				assistantPrefs.memoryEnabled && memories.length > 0
-					? "User memories:\n" +
-						memories
-							.slice(0, 14)
-							.map((m) => `- [${m.subject}] ${m.content}`)
-							.join("\n")
-					: null;
+			const includeCrossChat =
+				assistantPrefs.memoryEnabled &&
+				shouldIncludeCrossChatRecall(payload.displayText);
+			const enabledTools = getEnabledDesktopTools(
+				assistantPrefs,
+				includeCrossChat,
+			);
 
 			const ragHits = db.searchRag(payload.displayText, {
 				projectId: conv.projectId,
 				conversationId: conv.id,
-				...(assistantPrefs.memoryEnabled
+				...(includeCrossChat
 					? {}
 					: { sourceTypes: ["project_file", "chat_attachment"] }),
 				limit: 8,
@@ -737,6 +754,19 @@ function registerIpc(): void {
 			const { brainSection, crossChatSection } = assistantPrefs.memoryEnabled
 				? buildBrainPromptSnapshot(db, payload.displayText, conv.id)
 				: { brainSection: null, crossChatSection: null };
+
+			// Unified Second Brain: only fall back to legacy `memories` rows if Main Brain
+			// is empty and the user explicitly referenced past context.
+			const legacyMemories =
+				!brainSection && includeCrossChat ? db.listMemories() : [];
+			const memoryPrefix =
+				legacyMemories.length > 0
+					? "User memories:\n" +
+						legacyMemories
+							.slice(0, 10)
+							.map((m) => `- [${m.subject}] ${m.content}`)
+							.join("\n")
+					: null;
 
 			const assembled = assembleContext({
 				conversation: conv as unknown as Conversation,
@@ -938,8 +968,7 @@ function registerIpc(): void {
 			try {
 				let allowTools =
 					activeProviderId !== "opencode" && !intentPlan.preferPlainProse;
-				let allowReasoningParam =
-					activeProviderId !== "opencode" && activeMode === "think";
+				let allowReasoningParam = activeProviderId !== "opencode";
 				const switchToNextFallback = (reason: string): boolean => {
 					if (fallbackIdx >= freeFallbacks.length) return false;
 					const nextModel = freeFallbacks[fallbackIdx++]!;
@@ -949,8 +978,7 @@ function registerIpc(): void {
 					activeProfile = nextModel;
 					allowTools =
 						activeProviderId !== "opencode" && !intentPlan.preferPlainProse;
-					allowReasoningParam =
-						activeProviderId !== "opencode" && activeMode === "think";
+					allowReasoningParam = activeProviderId !== "opencode";
 
 					const nextGuidance = buildDesktopGuidance(
 						nextModel.providerId,
@@ -1048,6 +1076,10 @@ function registerIpc(): void {
 
 				let attemptDeadline = 0;
 				let sameModelRetries = 0;
+				let synthesisAttemptsOnModel = 0;
+				let synthesisNudgeAdded = false;
+				let extraSynthesisRoundGranted = false;
+				let totalToolCallsExecuted = 0;
 				let maxRounds = 6;
 				for (let round = 0; round < maxRounds; round++) {
 					if (controller.signal.aborted) break;
@@ -1057,6 +1089,11 @@ function registerIpc(): void {
 						arguments: string;
 					}> = [];
 					let roundHadOutput = false;
+					let roundHadBody = false;
+					let roundBody = "";
+					let roundReasoning = "";
+					let roundFinishReason: string | undefined;
+					let runawayReasoning = false;
 					let retryRound = false;
 					let retrySameModelImmediate = false;
 					let timedOut = false;
@@ -1086,11 +1123,35 @@ function registerIpc(): void {
 					}
 					const deadline = trackFirstToken ? attemptDeadline : 0;
 
+					const lastMsg = loopMessages[loopMessages.length - 1];
+					const afterToolRound = lastMsg?.role === "tool";
+					const isFinalToolSynthesisRound =
+						(round >= maxRounds - 1 || totalToolCallsExecuted >= MAX_TOTAL_TOOL_CALLS || round >= 4) &&
+						afterToolRound;
+					const modelSupportsTools = activeProfile?.capabilities?.toolCalling !== false;
+					const roundAllowTools =
+						allowTools &&
+						modelSupportsTools &&
+						enabledTools.length > 0 &&
+						totalToolCallsExecuted < MAX_TOTAL_TOOL_CALLS &&
+						round < 4 &&
+						!isFinalToolSynthesisRound;
+					const desiredReasoningEffort =
+						activeMode === "think" && !isFinalToolSynthesisRound
+							? ("high" as const)
+							: ("none" as const);
+					const roundReasoningCharLimit =
+						activeMode === "think"
+							? MAX_ROUND_REASONING_CHARS
+							: MAX_THINK_OFF_REASONING_CHARS;
+
 					const iter = streamDesktopChat(keyStore, activeProviderId, {
 						modelId: activeModelId,
 						messages: loopMessages,
-						...(allowTools && enabledTools.length > 0 ? { tools: enabledTools } : {}),
-						...(allowReasoningParam ? { reasoningEffort: "high" as const } : {}),
+						...(roundAllowTools ? { tools: enabledTools } : {}),
+						...(allowReasoningParam
+							? { reasoningEffort: desiredReasoningEffort }
+							: {}),
 						signal: attemptCtrl.signal,
 					})[Symbol.asyncIterator]();
 
@@ -1128,14 +1189,30 @@ function registerIpc(): void {
 
 							if (ev.type === "reasoning-delta") {
 								roundHadOutput = true;
+								roundReasoning += ev.text;
 								accumulatedReasoning += ev.text;
 								event.sender.send("chat:event", {
 									conversationId: conv.id,
 									type: "reasoning-delta",
 									text: ev.text,
 								});
+								if (
+									shouldAbortRunawayReasoning({
+										roundReasoningChars: roundReasoning.length,
+										roundHadBody,
+										roundToolCallsCount: roundToolCalls.length,
+										maxChars: roundReasoningCharLimit,
+									})
+								) {
+									runawayReasoning = true;
+									attemptCtrl.abort();
+									void iter.return?.().catch(() => undefined);
+									break;
+								}
 							} else if (ev.type === "text-delta") {
 								roundHadOutput = true;
+								roundHadBody = true;
+								roundBody += ev.text;
 								accumulatedBody += ev.text;
 								event.sender.send("chat:event", {
 									conversationId: conv.id,
@@ -1193,6 +1270,8 @@ function registerIpc(): void {
 									type: "usage",
 									usage: latestUsage,
 								});
+							} else if (ev.type === "done") {
+								roundFinishReason = ev.finishReason;
 							} else if (ev.type === "error") {
 								if (
 									(allowTools || allowReasoningParam) &&
@@ -1262,7 +1341,7 @@ function registerIpc(): void {
 										: "Stream failed",
 								retryable: true,
 							};
-						} else if (!timedOut || controller.signal.aborted) {
+						} else if ((!timedOut && !runawayReasoning) || controller.signal.aborted) {
 							throw streamErr;
 						}
 					} finally {
@@ -1354,6 +1433,73 @@ function registerIpc(): void {
 										? `Model did not respond within ${autoSwitchTimeoutSec}s and no fallback model is left.`
 										: `Model "${activeModelId}" failed to respond after ${sameModelRetries} retries (Auto-router is off).`),
 							});
+							terminalErrorEmitted = true;
+						}
+					}
+
+					if (!retryRound && (!noOutputYet || afterToolRound) && !terminalErrorEmitted) {
+						const recovery = decideEmptyBodyAction({
+							aborted: controller.signal.aborted,
+							terminalErrorEmitted,
+							roundToolCallsCount: roundToolCalls.length,
+							accumulatedBody,
+							roundBody,
+							afterToolRound,
+							roundReasoning,
+							finishReason: roundFinishReason,
+							runawayReasoning,
+							synthesisAttemptsOnModel,
+							canAutoSwitch,
+							hasMoreFallbacks: fallbackIdx < freeFallbacks.length,
+						});
+						if (recovery === "synthesize") {
+							synthesisAttemptsOnModel++;
+							allowTools = false;
+							allowReasoningParam = false;
+							if (!synthesisNudgeAdded) {
+								loopMessages.push({
+									role: "user",
+									content: SYNTHESIS_NUDGE_TEXT,
+								});
+								synthesisNudgeAdded = true;
+							}
+							const synthLabel = runawayReasoning
+								? "Reasoning loop paused — writing final answer…"
+								: "Model finished thinking without answering — synthesizing final answer…";
+							emitStep({
+								id: `synth-${round}`,
+								kind: "generating",
+								label: synthLabel,
+								status: "done",
+							});
+							stepLog.push(`• ${synthLabel}`);
+							retryRound = true;
+						} else if (recovery === "switch_model") {
+							const reason = runawayReasoning
+								? "stuck reasoning without answering"
+								: "no final answer after reasoning";
+							if (switchToNextFallback(reason)) {
+								attemptDeadline = 0;
+								sameModelRetries = 0;
+								synthesisAttemptsOnModel = 0;
+								retryRound = true;
+							} else {
+								event.sender.send("chat:event", {
+									conversationId: conv.id,
+									type: "error",
+									code: "provider_error",
+									message: `Model "${activeModelId}" only emitted reasoning text and produced no final answer.`,
+								});
+								terminalErrorEmitted = true;
+							}
+						} else if (recovery === "error") {
+							event.sender.send("chat:event", {
+								conversationId: conv.id,
+								type: "error",
+								code: "provider_error",
+								message: `Model "${activeModelId}" only emitted reasoning text and produced no final answer${!canAutoSwitch ? " (Auto-router is off)" : ""}. Try another model or retry.`,
+							});
+							terminalErrorEmitted = true;
 						}
 					}
 
@@ -1364,11 +1510,19 @@ function registerIpc(): void {
 					if (roundToolCalls.length === 0 || controller.signal.aborted) {
 						break;
 					}
+					if (
+						round === maxRounds - 1 &&
+						!extraSynthesisRoundGranted &&
+						maxRounds < HARD_MAX_TOOL_ROUNDS
+					) {
+						extraSynthesisRoundGranted = true;
+						maxRounds++;
+					}
 
-					// Record assistant tool_calls turn and execute each tool locally with live step UI
+					// Record assistant tool_calls turn and execute capped batch locally with live step UI
 					loopMessages.push({
 						role: "assistant",
-						content: "",
+						content: roundBody,
 						tool_calls: roundToolCalls.map((c) => ({
 							id: c.id,
 							type: "function",
@@ -1376,7 +1530,24 @@ function registerIpc(): void {
 						})),
 					});
 
+					let callsThisRound = 0;
 					for (const call of roundToolCalls) {
+						if (
+							callsThisRound >= MAX_TOOL_CALLS_PER_ROUND ||
+							totalToolCallsExecuted >= MAX_TOTAL_TOOL_CALLS
+						) {
+							loopMessages.push({
+								role: "tool",
+								tool_call_id: call.id,
+								content: JSON.stringify({
+									skipped: true,
+									reason: "Per-turn tool limit reached. Synthesize the final answer now from the results gathered above.",
+								}),
+							});
+							continue;
+						}
+						callsThisRound++;
+						totalToolCallsExecuted++;
 						let parsedLabel = call.name;
 						let kind: StreamStep["kind"] = "tool";
 						try {
@@ -1434,7 +1605,7 @@ function registerIpc(): void {
 						loopMessages.push({
 							role: "tool",
 							tool_call_id: call.id,
-							content: out.resultJson,
+							content: truncateToolResultJson(out.resultJson),
 						});
 					}
 				}
@@ -1491,7 +1662,8 @@ function registerIpc(): void {
 					assistantPrefs.memoryEnabled &&
 					assistantPrefs.brainDreamingEnabled &&
 					!controller.signal.aborted &&
-					payload.displayText.trim()
+					payload.displayText.trim() &&
+					accumulatedBody.trim().length > 0
 				) {
 					void runPostTurnBrainDream({
 						db,
@@ -1514,6 +1686,94 @@ function registerIpc(): void {
 	ipcMain.handle("chat:stop", (_, conversationId: string) => {
 		activeStreams.get(conversationId)?.abort();
 	});
+
+	ipcMain.handle(
+		"chat:temp",
+		async (
+			_,
+			payload: {
+				providerId?: string | null;
+				modelId?: string | null;
+				mode?: string;
+				messages: Array<{ role: "user" | "assistant"; content: string }>;
+			},
+		): Promise<{ text: string; providerId: string; modelId: string }> => {
+			const settings = db.getSettings();
+			const blacklist = settings.blacklistedModels ?? [];
+			const catalog = await listDesktopCatalog(
+				keyStore,
+				settings.paidModelsEnabled,
+			);
+			const requested = catalog.models.find(
+				(m) =>
+					m.enabled &&
+					m.providerId === payload.providerId &&
+					m.id === payload.modelId &&
+					!isModelBlacklisted(blacklist, m.providerId, m.id),
+			);
+			const candidates = [
+				...(requested ? [requested] : []),
+				...catalog.models.filter(
+					(m) =>
+						m.enabled &&
+						m.isFree &&
+						!isModelBlacklisted(blacklist, m.providerId, m.id) &&
+						!(requested && m.providerId === requested.providerId && m.id === requested.id),
+				),
+			].slice(0, 3);
+
+			if (candidates.length === 0) {
+				throw new Error("No enabled model configured. Add an API key or connect OpenCode.");
+			}
+
+			const wantThink = payload.mode === "think";
+			const wireMsgs: ChatMessageInput[] = [
+				{
+					role: "system",
+					content:
+						"You are OpenGPT in Temporary Incognito mode. Nothing from this chat is saved to history or Second Brain. Answer clearly and directly.",
+				},
+				...payload.messages.slice(-16).map((m) => ({
+					role: m.role,
+					content: m.content,
+				})),
+			];
+
+			let lastErr = "No response received from model.";
+			for (const model of candidates) {
+				const ctrl = new AbortController();
+				const timer = setTimeout(() => ctrl.abort(), 35_000);
+				let reply = "";
+				let errMsg: string | null = null;
+				try {
+					for await (const ev of streamDesktopChat(keyStore, model.providerId, {
+						modelId: model.id,
+						messages: wireMsgs,
+						...(model.providerId !== "opencode"
+							? { reasoningEffort: wantThink ? ("high" as const) : ("none" as const) }
+							: {}),
+						signal: ctrl.signal,
+					})) {
+						if (ev.type === "text-delta") reply += ev.text;
+						else if (ev.type === "error") errMsg = ev.message;
+					}
+				} catch (err) {
+					errMsg = err instanceof Error ? err.message : "Request failed.";
+				} finally {
+					clearTimeout(timer);
+				}
+				if (reply.trim()) {
+					return {
+						text: reply.trim(),
+						providerId: model.providerId,
+						modelId: model.id,
+					};
+				}
+				if (errMsg) lastErr = errMsg;
+			}
+			throw new Error(lastErr);
+		},
+	);
 
 	ipcMain.handle(
 		"files:parse",

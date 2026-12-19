@@ -133,6 +133,8 @@ export function MessageItem({
 	const [selectedQuote, setSelectedQuote] = useState<string | null>(null);
 	const copiedTimer = useRef<number | undefined>(undefined);
 	const thoughtScrollRef = useRef<HTMLDivElement | null>(null);
+	const thoughtStickRef = useRef(true);
+	const thoughtLastTopRef = useRef(0);
 
 	const isUser = message.role === "user";
 	const isQueued = isUser && queuedIds.includes(message.id);
@@ -177,8 +179,10 @@ export function MessageItem({
 	}, [isStreamingLast, hasBodyOutput]);
 
 	useEffect(() => {
-		if (isStreamingLast && isThoughtOpen && thoughtScrollRef.current) {
-			thoughtScrollRef.current.scrollTop = thoughtScrollRef.current.scrollHeight;
+		const el = thoughtScrollRef.current;
+		if (isStreamingLast && isThoughtOpen && el && thoughtStickRef.current) {
+			el.scrollTop = el.scrollHeight;
+			thoughtLastTopRef.current = el.scrollTop;
 		}
 	}, [liveThinking, isStreamingLast, isThoughtOpen]);
 
@@ -490,6 +494,19 @@ export function MessageItem({
 							</button>
 							<div
 								ref={thoughtScrollRef}
+								onWheel={(e) => {
+									if (e.deltaY < 0) thoughtStickRef.current = false;
+								}}
+								onScroll={(e) => {
+									const el = e.currentTarget;
+									const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+									if (el.scrollTop < thoughtLastTopRef.current - 2) {
+										thoughtStickRef.current = false;
+									} else if (dist <= 20) {
+										thoughtStickRef.current = true;
+									}
+									thoughtLastTopRef.current = el.scrollTop;
+								}}
 								onClick={() => setThoughtExpanded(false)}
 								title="Click to collapse"
 								className="max-h-56 min-w-0 flex-1 cursor-pointer space-y-2.5 overflow-y-auto rounded-xl border border-border/60 bg-muted/20 px-3.5 py-2.5 text-[12px] text-muted-foreground transition-colors hover:border-border"

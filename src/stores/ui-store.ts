@@ -24,7 +24,8 @@ export interface CanvasState {
 	title: string;
 	language: string;
 	content: string;
-	viewMode: "edit" | "preview";
+	initialContent: string;
+	viewMode: "edit" | "preview" | "diff";
 }
 
 export interface TempMessage {
@@ -62,6 +63,20 @@ const LEGACY_BOOKMARKS_KEY = "himal-bookmarked-messages";
 const SPEECH_VOICE_KEY = "opengpt-speech-voice";
 const LEGACY_SPEECH_VOICE_KEY = "himal-speech-voice";
 const SPEECH_SPEED_KEY = "opengpt-speech-speed";
+const UNREAD_KEY = "opengpt-unread-chats";
+
+function loadInitialUnread(): string[] {
+	if (typeof window === "undefined") return [];
+	try {
+		const raw = window.localStorage.getItem(UNREAD_KEY);
+		const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+		return Array.isArray(parsed)
+			? parsed.filter((x): x is string => typeof x === "string")
+			: [];
+	} catch {
+		return [];
+	}
+}
 
 function loadInitialBookmarks(): string[] {
 	if (typeof window === "undefined") return [];
@@ -121,9 +136,11 @@ export interface UiStoreState {
 	archivedOpen: boolean;
 	newProjectOpen: boolean;
 	shareConversationId: string | null;
+	brainChatRequested: boolean;
 	filePreview: FilePreviewTarget | null;
 	quotedText: string | null;
 	bookmarkedIds: string[];
+	unreadConversationIds: string[];
 	speakingMessageId: string | null;
 	speechVoiceName: string | null;
 	speechSpeed: number;
@@ -147,10 +164,13 @@ export interface UiStoreState {
 	setArchivedOpen: (open: boolean) => void;
 	setNewProjectOpen: (open: boolean) => void;
 	setShareConversationId: (id: string | null) => void;
+	setBrainChatRequested: (requested: boolean) => void;
 	openFilePreview: (target: FilePreviewTarget) => void;
 	closeFilePreview: () => void;
 	setQuotedText: (text: string | null) => void;
 	toggleBookmark: (messageId: string) => void;
+	markConversationUnread: (id: string) => void;
+	markConversationRead: (id: string) => void;
 	setSpeakingMessageId: (id: string | null) => void;
 	setSpeechVoiceName: (name: string | null) => void;
 	setSpeechSpeed: (speed: number) => void;
@@ -169,6 +189,7 @@ export const useUiStore = create<UiStoreState>()((set, get) => ({
 		title: "Untitled Canvas",
 		language: "markdown",
 		content: "",
+		initialContent: "",
 		viewMode: "edit",
 	},
 	searchOpen: false,
@@ -179,15 +200,57 @@ export const useUiStore = create<UiStoreState>()((set, get) => ({
 	archivedOpen: false,
 	newProjectOpen: false,
 	shareConversationId: null,
+	brainChatRequested: false,
 	filePreview: null,
 	quotedText: null,
 	bookmarkedIds: loadInitialBookmarks(),
+	unreadConversationIds: loadInitialUnread(),
 	speakingMessageId: null,
 	speechVoiceName: loadInitialVoice(),
 	speechSpeed: loadInitialSpeechSpeed(),
 
 	setActiveConversationId: (id) =>
-		set({ activeConversationId: id, activeView: "chat" }),
+		set((s) => {
+			const nextUnread = id
+				? s.unreadConversationIds.filter((x) => x !== id)
+				: s.unreadConversationIds;
+			if (nextUnread.length !== s.unreadConversationIds.length) {
+				try {
+					window.localStorage.setItem(UNREAD_KEY, JSON.stringify(nextUnread));
+				} catch {
+					// ignore
+				}
+			}
+			return {
+				activeConversationId: id,
+				activeView: "chat",
+				unreadConversationIds: nextUnread,
+			};
+		}),
+
+	markConversationUnread: (id) =>
+		set((s) => {
+			if (!id || s.unreadConversationIds.includes(id)) return s;
+			const next = [...s.unreadConversationIds, id].slice(-60);
+			try {
+				window.localStorage.setItem(UNREAD_KEY, JSON.stringify(next));
+			} catch {
+				// ignore
+			}
+			return { unreadConversationIds: next };
+		}),
+
+	markConversationRead: (id) =>
+		set((s) => {
+			if (!s.unreadConversationIds.includes(id)) return s;
+			const next = s.unreadConversationIds.filter((x) => x !== id);
+			try {
+				window.localStorage.setItem(UNREAD_KEY, JSON.stringify(next));
+			} catch {
+				// ignore
+			}
+			return { unreadConversationIds: next };
+		}),
 
 	setActiveView: (view, projectId = null) =>
 		set({
@@ -216,13 +279,23 @@ export const useUiStore = create<UiStoreState>()((set, get) => ({
 	clearTempMessages: () => set({ tempMessages: [], tempStreamingText: null }),
 
 	openCanvas: (payload) =>
-		set((s) => ({
-			canvas: {
-				...s.canvas,
-				...payload,
-				open: true,
-			},
-		})),
+		set((s) => {
+			const nextContent = payload?.content ?? s.canvas.content;
+			return {
+				canvas: {
+					...s.canvas,
+					...payload,
+					initialContent:
+						payload?.content !== undefined
+							? payload.content
+							: payload?.initialContent ?? s.canvas.initialContent,
+					content: nextContent,
+					open: true,
+				},
+			};
+		}),
+
+	setBrainChatRequested: (requested) => set({ brainChatRequested: requested }),
 
 	updateCanvas: (patch) =>
 		set((s) => ({ canvas: { ...s.canvas, ...patch } })),

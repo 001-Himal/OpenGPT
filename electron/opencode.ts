@@ -368,6 +368,7 @@ async function* streamViaCli(req: ChatRequest): AsyncIterable<StreamEvent> {
 		[
 			...bin.prefix,
 			"run",
+			"--standalone",
 			"--format",
 			"json",
 			"--agent",
@@ -438,12 +439,21 @@ async function* streamViaCli(req: ChatRequest): AsyncIterable<StreamEvent> {
 				if (txt) push({ type: "reasoning-delta", text: txt });
 			} else if (ev.type === "error") {
 				const rawMsg = ev.error?.message ?? "OpenCode error";
-				const isRate = ev.error?.status === 429 || rawMsg.includes("429");
+				const lower = rawMsg.toLowerCase();
+				const isQuota =
+					ev.error?.type?.includes("quota") ||
+					lower.includes("free usage limit") ||
+					lower.includes("free-limit");
+				const isRate =
+					isQuota || ev.error?.status === 429 || rawMsg.includes("429");
 				push({
 					type: "error",
 					code: isRate ? "rate_limited" : "provider_error",
-					message: rawMsg,
-					retryable: true,
+					message: isQuota
+						? `OpenCode gateway quota reached for ${req.modelId}. Try another model (e.g. OpenRouter :free, Groq, or non-quota'd OpenCode providers) or turn Auto-router On.`
+						: rawMsg,
+					retryable: !isQuota,
+					...(isQuota ? { quotaExhausted: true } : {}),
 				});
 			}
 		} catch {
@@ -753,16 +763,24 @@ async function* streamViaServerSse(
 							case "session.error": {
 								const msg =
 									ev.data?.error?.message ?? "OpenCode execution failed.";
-								const isRate =
-									ev.data?.error?.status === 429 ||
+								const lower = msg.toLowerCase();
+								const isQuota =
 									ev.data?.error?.type?.includes("quota") ||
+									lower.includes("free usage limit") ||
+									lower.includes("free-limit");
+								const isRate =
+									isQuota ||
+									ev.data?.error?.status === 429 ||
 									msg.includes("429") ||
-									msg.toLowerCase().includes("limit reached");
+									lower.includes("limit reached");
 								push({
 									type: "error",
 									code: isRate ? "rate_limited" : "provider_error",
-									message: msg,
-									retryable: true,
+									message: isQuota
+										? `OpenCode gateway quota reached for ${req.modelId}. Try another model (e.g. OpenRouter :free, Groq, or non-quota'd OpenCode providers) or turn Auto-router On.`
+										: msg,
+									retryable: !isQuota,
+									...(isQuota ? { quotaExhausted: true } : {}),
 								});
 								finished = true;
 								return;
@@ -807,7 +825,7 @@ async function* streamViaServerSse(
 			headers,
 			body: JSON.stringify({ agent: "chat" }),
 			signal: sseCtrl.signal,
-		});
+		}).catch(() => undefined);
 
 		const slash = req.modelId.indexOf("/");
 		const providerID = slash > 0 ? req.modelId.slice(0, slash) : "opencode";

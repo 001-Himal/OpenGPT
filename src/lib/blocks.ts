@@ -43,6 +43,47 @@ export const ImageBlockSchema = z.object({
 	src: z.string(),
 	alt: z.string().optional(),
 	caption: z.string().optional(),
+	sourceUrl: z.string().optional(),
+	isGenerated: z.boolean().optional(),
+});
+
+export const ImageGalleryBlockSchema = z.object({
+	type: z.literal("image_gallery"),
+	title: z.string().optional(),
+	images: z.array(
+		z.object({
+			url: z.string(),
+			thumbUrl: z.string().optional(),
+			title: z.string().optional(),
+			sourceUrl: z.string().optional(),
+			sourceDomain: z.string().optional(),
+			author: z.string().optional(),
+			license: z.string().optional(),
+			isGenerated: z.boolean().optional(),
+		}),
+	),
+});
+
+export const DiagramBlockSchema = z.object({
+	type: z.literal("diagram"),
+	syntax: z.string(),
+	title: z.string().optional(),
+});
+
+export const MapBlockSchema = z.object({
+	type: z.literal("map"),
+	title: z.string().optional(),
+	route: z.boolean().optional(),
+	locations: z.array(
+		z.object({
+			name: z.string(),
+			lat: z.number(),
+			lng: z.number(),
+			time: z.string().optional(),
+			note: z.string().optional(),
+			category: z.string().optional(),
+		}),
+	),
 });
 
 export const FileBlockSchema = z.object({
@@ -91,6 +132,9 @@ export const ContentBlockSchema = z.discriminatedUnion("type", [
 	TableBlockSchema,
 	ChartBlockSchema,
 	ImageBlockSchema,
+	ImageGalleryBlockSchema,
+	DiagramBlockSchema,
+	MapBlockSchema,
 	FileBlockSchema,
 	InteractiveBlockSchema,
 	OpenUIBlockSchema,
@@ -106,6 +150,9 @@ export type CodeBlock = z.infer<typeof CodeBlockSchema>;
 export type TableBlock = z.infer<typeof TableBlockSchema>;
 export type ChartBlock = z.infer<typeof ChartBlockSchema>;
 export type ImageBlock = z.infer<typeof ImageBlockSchema>;
+export type ImageGalleryBlock = z.infer<typeof ImageGalleryBlockSchema>;
+export type DiagramBlock = z.infer<typeof DiagramBlockSchema>;
+export type MapBlock = z.infer<typeof MapBlockSchema>;
 export type FileBlock = z.infer<typeof FileBlockSchema>;
 export type InteractiveBlock = z.infer<typeof InteractiveBlockSchema>;
 export type OpenUIBlock = z.infer<typeof OpenUIBlockSchema>;

@@ -9,13 +9,22 @@ import remarkMath from "remark-math";
 import { BentoBlock } from "@/components/ui-blocks/bento-block";
 import { ChartBlock } from "@/components/ui-blocks/chart-block";
 import { CodeBlock } from "@/components/ui-blocks/code-block";
+import { ImageGalleryBlock, type WebImageItem } from "@/components/ui-blocks/image-gallery-block";
 import { InteractiveBlock } from "@/components/ui-blocks/interactive-block";
+import { MapBlock, type MapLocation } from "@/components/ui-blocks/map-block";
+import { MermaidBlock } from "@/components/ui-blocks/mermaid-block";
 import {
 	OpenUIBlock,
 	parseOpenUIMeta,
 	type OpenUISizeHint,
 } from "@/components/ui-blocks/openui-block";
+import {
+	computeBalancedBentoSpans,
+	spanToColClass,
+	type BentoSpanHint,
+} from "@/lib/bento-layout";
 import { cn } from "@/lib/utils";
+import { useSettingsStore } from "@/stores/settings-store";
 
 function CodeOverride({
 	className,
@@ -76,6 +85,29 @@ function CodeOverride({
 	if (isBlock && (lang === "openui" || lang === "openui-lang" || lang === "openuI")) {
 		return <OpenUIBlock lang={text} />;
 	}
+	if (isBlock && lang === "mermaid") {
+		return <MermaidBlock syntax={text} />;
+	}
+	if (isBlock && (lang === "images" || lang === "image_gallery")) {
+		try {
+			const parsed = JSON.parse(text) as { title?: string; images?: WebImageItem[] };
+			if (Array.isArray(parsed.images)) {
+				return <ImageGalleryBlock title={parsed.title} images={parsed.images} />;
+			}
+		} catch {
+			// fall through
+		}
+	}
+	if (isBlock && lang === "map") {
+		try {
+			const parsed = JSON.parse(text) as { title?: string; route?: boolean; locations?: MapLocation[] };
+			if (Array.isArray(parsed.locations)) {
+				return <MapBlock title={parsed.title} route={parsed.route} locations={parsed.locations} />;
+			}
+		} catch {
+			// fall through
+		}
+	}
 
 	if (isBlock) {
 		return <CodeBlock language={match?.[1] ?? ""} code={text} />;
@@ -102,20 +134,28 @@ const components: Components = {
 	code: CodeOverride,
 	pre: ({ children }) => <>{children}</>,
 	table: ({ children }) => (
-		<div data-testid="table-scroll" className="my-3 max-w-full overflow-x-auto">
-			<table className="w-full border-collapse text-sm">{children}</table>
+		<div
+			data-testid="table-scroll"
+			className="my-3 max-w-full overflow-x-hidden rounded-xl border border-border/70"
+		>
+			<table className="w-full table-auto border-collapse text-sm [overflow-wrap:anywhere]">
+				{children}
+			</table>
 		</div>
 	),
 	th: ({ children, ...props }) => (
 		<th
-			className="border-b border-border/80 px-3 py-2 text-left text-xs font-semibold text-muted-foreground"
+			className="border-b border-border/80 bg-muted/40 px-3 py-2 text-left text-xs font-semibold whitespace-normal break-words text-muted-foreground"
 			{...props}
 		>
 			{children}
 		</th>
 	),
 	td: ({ children, ...props }) => (
-		<td className="border-b border-border/50 px-3 py-2" {...props}>
+		<td
+			className="border-b border-border/50 px-3 py-2 align-top whitespace-normal break-words"
+			{...props}
+		>
 			{children}
 		</td>
 	),
@@ -170,14 +210,22 @@ function normalizeMathDelimiters(markdown: string): string {
 		.join("");
 }
 
-type UiFenceKind = "bento" | "openui" | "chart" | "quiz" | "checklist";
+type UiFenceKind =
+	| "bento"
+	| "openui"
+	| "chart"
+	| "quiz"
+	| "checklist"
+	| "mermaid"
+	| "images"
+	| "map";
 
 type Segment =
 	| { kind: "markdown"; text: string }
 	| { kind: "ui"; uiKind: UiFenceKind; body: string; closed: boolean };
 
 const UI_FENCE_RE =
-	/```(bento|grid|openui-lang|openui|chart|quiz|checklist)[ \t]*\r?\n([\s\S]*?)(?:```|$)/gi;
+	/```(bento|grid|openui-lang|openui|chart|quiz|checklist|mermaid|images|image_gallery|map)[ \t]*\r?\n([\s\S]*?)(?:```|$)/gi;
 
 function splitHybridSegments(raw: string): Segment[] {
 	const out: Segment[] = [];
@@ -199,7 +247,9 @@ function splitHybridSegments(raw: string): Segment[] {
 				? "bento"
 				: fenceName === "openui" || fenceName === "openui-lang"
 					? "openui"
-					: (fenceName as UiFenceKind);
+					: fenceName === "image_gallery"
+						? "images"
+						: (fenceName as UiFenceKind);
 
 		out.push({ kind: "ui", uiKind, body, closed });
 		lastIndex = UI_FENCE_RE.lastIndex;
@@ -212,20 +262,12 @@ function splitHybridSegments(raw: string): Segment[] {
 	return out;
 }
 
-function sizeToSpanClass(
-	size: OpenUISizeHint,
-	idxInGroup: number,
-	groupLen: number,
-): string {
-	if (size === "third") return "md:col-span-2";
-	if (size === "half") return "md:col-span-3";
-	if (size === "wide") return "md:col-span-4";
-	if (size === "full") return "md:col-span-6";
-	if (groupLen <= 1) return "md:col-span-6";
-	if (groupLen === 2) return idxInGroup === 0 ? "md:col-span-4" : "md:col-span-2";
-	if (groupLen === 3) return "md:col-span-2";
-	const pattern = ["md:col-span-3", "md:col-span-3", "md:col-span-2", "md:col-span-4"];
-	return pattern[idxInGroup % pattern.length]!;
+function sizeToSpanHint(size: OpenUISizeHint): BentoSpanHint {
+	if (size === "third") return 2;
+	if (size === "half") return 3;
+	if (size === "wide") return 4;
+	if (size === "full") return 6;
+	return "auto";
 }
 
 function renderUiItem(
@@ -239,6 +281,23 @@ function renderUiItem(
 		return {
 			node: <OpenUIBlock lang={trimmed} compact={inBentoRow} />,
 			size: meta.size,
+		};
+	}
+
+	if (seg.uiKind === "mermaid") {
+		if (!seg.closed) {
+			return {
+				node: (
+					<div className="rounded-xl border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+						Drawing diagram…
+					</div>
+				),
+				size: "full",
+			};
+		}
+		return {
+			node: <MermaidBlock syntax={trimmed} />,
+			size: "full",
 		};
 	}
 
@@ -295,6 +354,29 @@ function renderUiItem(
 				size,
 			};
 		}
+		if (seg.uiKind === "images" && Array.isArray(parsed.images)) {
+			return {
+				node: (
+					<ImageGalleryBlock
+						title={typeof parsed.title === "string" ? parsed.title : undefined}
+						images={parsed.images as WebImageItem[]}
+					/>
+				),
+				size: "full",
+			};
+		}
+		if (seg.uiKind === "map" && Array.isArray(parsed.locations)) {
+			return {
+				node: (
+					<MapBlock
+						title={typeof parsed.title === "string" ? parsed.title : undefined}
+						route={Boolean(parsed.route)}
+						locations={parsed.locations as MapLocation[]}
+					/>
+				),
+				size: "full",
+			};
+		}
 	} catch {
 		return {
 			node: <CodeBlock language={seg.uiKind} code={trimmed} />,
@@ -310,6 +392,9 @@ function renderUiItem(
 
 /** AI Elements `Response`: free-flow markdown + multi-column Bento & OpenUI hybrid layout. */
 export function Response({ children, className }: ResponseProps) {
+	const pastelEnabled = useSettingsStore(
+		(s) => s.settings?.assistantPrefs?.pastelColorsEnabled ?? true,
+	);
 	const trimmed = children.trim();
 	if (/^root\s*=\s*(Card|Stack)\s*\(/m.test(trimmed) && !trimmed.includes("```")) {
 		return <OpenUIBlock lang={trimmed} />;
@@ -321,7 +406,13 @@ export function Response({ children, className }: ResponseProps) {
 	if (!hasMultipleOrUi) {
 		const normalized = normalizeMathDelimiters(children);
 		return (
-			<div className={cn("min-w-0 max-w-full", className)}>
+			<div
+				className={cn(
+					pastelEnabled ? "opengpt-prose" : "",
+					"min-w-0 max-w-full",
+					className,
+				)}
+			>
 				<ReactMarkdown
 					remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: true }]]}
 					rehypePlugins={[[rehypeSanitize, sanitizeSchema], rehypeKatex]}
@@ -356,7 +447,13 @@ export function Response({ children, className }: ResponseProps) {
 	}
 
 	return (
-		<div className={cn("min-w-0 max-w-full space-y-2.5", className)}>
+		<div
+			className={cn(
+				pastelEnabled ? "opengpt-prose" : "",
+				"min-w-0 max-w-full space-y-2.5",
+				className,
+			)}
+		>
 			{grouped.map((g, gIdx) => {
 				if (g.kind === "markdown") {
 					const normalized = normalizeMathDelimiters(g.text);
@@ -378,17 +475,20 @@ export function Response({ children, className }: ResponseProps) {
 				}
 
 				const inRow = g.items.length > 1;
+				const renderedItems = g.items.map((item) => renderUiItem(item, inRow));
+				const balancedSpans = computeBalancedBentoSpans(
+					renderedItems.map((r) => sizeToSpanHint(r.size)),
+				);
 				return (
 					<div
 						key={`row-${gIdx}`}
 						className="grid grid-cols-1 items-stretch gap-2.5 md:grid-cols-6"
 					>
-						{g.items.map((item, i) => {
-							const { node, size } = renderUiItem(item, inRow);
-							const spanClass = sizeToSpanClass(size, i, g.items.length);
+						{renderedItems.map((rendered, i) => {
+							const spanClass = spanToColClass(balancedSpans[i] ?? 6);
 							return (
 								<div key={`ui-${gIdx}-${i}`} className={cn("min-w-0", spanClass)}>
-									{node}
+									{rendered.node}
 								</div>
 							);
 						})}

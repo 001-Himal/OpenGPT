@@ -1,91 +1,71 @@
 "use client";
 
-import { useEffect, useState } from "react";
-
-import { applyTheme, type ThemePreference } from "@/lib/theme";
-import { useSettingsStore } from "@/stores/settings-store";
-import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { applyTheme, type ThemePreference } from "@/lib/theme";
+import { cn } from "@/lib/utils";
+import { useSettingsStore } from "@/stores/settings-store";
+import { useUiStore } from "@/stores/ui-store";
 
 const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
 	{ value: "system", label: "System" },
 	{ value: "light", label: "Light" },
 	{ value: "dark", label: "Dark" },
-	{ value: "oled", label: "OLED Black" },
+	{ value: "oled", label: "OLED" },
 ];
 
-/**
- * General tab (Task 10): theme (applied immediately + persisted),
- * enter-to-send, custom instructions, default model readout, and the
- * paid-models opt-in. All writes go through settingsStore.save
- * (cache-first + sync), so they work offline via the outbox.
- */
 export function GeneralTab() {
 	const settings = useSettingsStore((s) => s.settings);
 	const save = useSettingsStore((s) => s.save);
-	const [instructions, setInstructions] = useState("");
-	const [savingInstructions, setSavingInstructions] = useState(false);
+	const setSettingsTab = useUiStore((s) => s.setSettingsTab);
 
 	const theme = settings?.theme ?? "system";
 
-	useEffect(() => {
-		setInstructions(settings?.customInstructions ?? "");
-	}, [settings?.customInstructions]);
-
 	function handleThemeChange(next: ThemePreference): void {
-		// Apply immediately (no flash waiting on sync), then persist.
 		applyTheme(next);
 		void save({ theme: next });
-	}
-
-	async function handleSaveInstructions(): Promise<void> {
-		setSavingInstructions(true);
-		try {
-			await save({
-				customInstructions: instructions === "" ? null : instructions,
-			});
-		} finally {
-			setSavingInstructions(false);
-		}
 	}
 
 	const defaultModelLabel = settings?.defaultModelId
 		? settings.defaultProviderId
 			? `${settings.defaultProviderId} / ${settings.defaultModelId}`
 			: settings.defaultModelId
-		: "No default model selected";
+		: "None selected";
 
 	return (
-		<div className="space-y-6">
-			<fieldset>
-				<legend className="text-sm font-medium">Theme</legend>
-				<div className="mt-2 flex flex-wrap gap-4">
+		<div className="divide-y divide-border/70">
+			<div className="flex flex-wrap items-center justify-between gap-4 pb-5">
+				<div>
+					<p className="text-sm font-medium text-foreground">Appearance</p>
+					<p className="text-xs text-muted-foreground">
+						Choose your interface theme.
+					</p>
+				</div>
+				<div className="inline-flex rounded-xl border border-border bg-muted/30 p-0.5">
 					{THEME_OPTIONS.map((option) => (
-						<label
+						<button
 							key={option.value}
-							className="inline-flex cursor-pointer items-center gap-2 text-sm"
+							type="button"
+							disabled={!settings}
+							onClick={() => handleThemeChange(option.value)}
+							className={cn(
+								"rounded-lg px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-40",
+								theme === option.value
+									? "bg-background text-foreground shadow-xs"
+									: "text-muted-foreground hover:text-foreground",
+							)}
 						>
-							<input
-								type="radio"
-								name="theme"
-								value={option.value}
-								checked={theme === option.value}
-								disabled={!settings}
-								onChange={() => handleThemeChange(option.value)}
-								className="size-4 accent-foreground"
-							/>
 							{option.label}
-						</label>
+						</button>
 					))}
 				</div>
-			</fieldset>
+			</div>
 
-			<div className="flex items-center justify-between gap-4">
+			<div className="flex items-center justify-between gap-4 py-5">
 				<div>
-					<p className="text-sm font-medium" id="enter-to-send-label">
+					<p className="text-sm font-medium text-foreground" id="enter-to-send-label">
 						Enter to send
 					</p>
-					<p className="text-sm text-muted-foreground">
+					<p className="text-xs text-muted-foreground">
 						When off, Enter inserts a new line instead of sending.
 					</p>
 				</div>
@@ -97,68 +77,55 @@ export function GeneralTab() {
 				/>
 			</div>
 
-			<div>
-				<label
-					htmlFor="custom-instructions"
-					className="text-sm font-medium"
-				>
-					Custom instructions
-				</label>
-				<textarea
-					id="custom-instructions"
-					value={instructions}
-					onChange={(event) => setInstructions(event.target.value)}
-					maxLength={8000}
-					rows={4}
-					placeholder="Instructions added to every chat (optional)"
-					className="mt-2 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/30"
-				/>
-				<div className="mt-2 flex items-center justify-between gap-2">
+			<div className="flex items-center justify-between gap-4 py-5">
+				<div>
+					<p className="text-sm font-medium text-foreground" id="paid-models-label">
+						Allow paid models
+					</p>
 					<p className="text-xs text-muted-foreground">
-						{instructions.length}/8000
-					</p>
-					<Button
-						type="button"
-						size="sm"
-						disabled={!settings || savingInstructions}
-						onClick={() => void handleSaveInstructions()}
-					>
-						Save instructions
-					</Button>
-				</div>
-			</div>
-
-			<div className="flex flex-wrap items-center justify-between gap-2">
-				<div>
-					<p className="text-sm font-medium">Default model</p>
-					<p className="text-sm text-muted-foreground">
-						{defaultModelLabel}
-					</p>
-				</div>
-				<p className="text-xs text-muted-foreground">
-					Pick a different default via the header model selector.
-				</p>
-			</div>
-
-			<div className="flex items-start justify-between gap-4">
-				<div>
-					<p className="text-sm font-medium" id="paid-models-label">
-						Paid models
-					</p>
-					<p className="mt-1 text-sm text-muted-foreground">
-						Off by default. Warning: if you turn this on and a provider
-						key or balance is configured on the server, charges may
-						apply — OpenGPT never enables paid models automatically.
+						Off by default so OpenGPT stays strictly $0 on free tiers.
 					</p>
 				</div>
 				<Switch
 					aria-labelledby="paid-models-label"
 					checked={settings?.paidModelsEnabled ?? false}
 					disabled={!settings}
-					onCheckedChange={(checked) =>
-						void save({ paidModelsEnabled: checked })
-					}
+					onCheckedChange={(checked) => void save({ paidModelsEnabled: checked })}
 				/>
+			</div>
+
+			<div className="flex flex-wrap items-center justify-between gap-4 py-5">
+				<div className="min-w-0">
+					<p className="text-sm font-medium text-foreground">Default model</p>
+					<p className="truncate font-mono text-xs text-muted-foreground">
+						{defaultModelLabel}
+					</p>
+				</div>
+				<button
+					type="button"
+					onClick={() => setSettingsTab("providers")}
+					className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-[var(--sidebar-hover)]"
+				>
+					Providers →
+				</button>
+			</div>
+
+			<div className="flex flex-wrap items-center justify-between gap-4 pt-5">
+				<div>
+					<p className="text-sm font-medium text-foreground">
+						Custom instructions &amp; behavior toggles
+					</p>
+					<p className="text-xs text-muted-foreground">
+						Persona, length, UI blocks, diagrams, maps, web images, and memory settings.
+					</p>
+				</div>
+				<button
+					type="button"
+					onClick={() => setSettingsTab("personalization")}
+					className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-[var(--sidebar-hover)]"
+				>
+					Personalization →
+				</button>
 			</div>
 		</div>
 	);

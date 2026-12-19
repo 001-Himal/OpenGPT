@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-	Brain,
 	ChevronRight,
 	Clock,
 	ExternalLink,
@@ -21,8 +20,9 @@ import {
 
 import { BrainChatModal } from "@/components/brain/brain-chat-modal";
 import { BrainGraphModal } from "@/components/brain/brain-graph-modal";
-import { getDesktopApi } from "@/lib/desktop";
+import { getDesktopApi, type StudyMasteryItem } from "@/lib/desktop";
 import { cn } from "@/lib/utils";
+import { useChatStore } from "@/stores/chat-store";
 import { useUiStore } from "@/stores/ui-store";
 import type {
 	BrainCategory,
@@ -43,10 +43,15 @@ const ENTRY_TYPES: Array<{ id: BrainEntryType; label: string; badge: string }> =
 
 export function BrainView() {
 	const setActiveConversationId = useUiStore((s) => s.setActiveConversationId);
+	const brainChatRequested = useUiStore((s) => s.brainChatRequested);
+	const setBrainChatRequested = useUiStore((s) => s.setBrainChatRequested);
+	const createConversation = useChatStore((s) => s.createConversation);
+	const sendMessage = useChatStore((s) => s.sendMessage);
 
 	const [categories, setCategories] = useState<BrainCategory[]>([]);
 	const [entries, setEntries] = useState<BrainEntry[]>([]);
 	const [summaries, setSummaries] = useState<ConversationSummaryItem[]>([]);
+	const [mastery, setMastery] = useState<StudyMasteryItem[]>([]);
 	const [brainDir, setBrainDir] = useState("");
 	const [loading, setLoading] = useState(true);
 
@@ -73,10 +78,14 @@ export function BrainView() {
 
 	const refresh = useCallback(async () => {
 		try {
-			const data = await getDesktopApi().listBrain();
+			const [data, study] = await Promise.all([
+				getDesktopApi().listBrain(),
+				getDesktopApi().listStudyMastery().catch(() => [] as StudyMasteryItem[]),
+			]);
 			setCategories(data.categories);
 			setEntries(data.entries);
 			setSummaries(data.summaries);
+			setMastery(study);
 			setBrainDir(data.brainDir);
 		} catch {
 			// ignore when running without bridge
@@ -84,6 +93,13 @@ export function BrainView() {
 			setLoading(false);
 		}
 	}, []);
+
+	useEffect(() => {
+		if (brainChatRequested) {
+			setBrainChatOpen(true);
+			setBrainChatRequested(false);
+		}
+	}, [brainChatRequested, setBrainChatRequested]);
 
 	useEffect(() => {
 		void refresh();
@@ -195,50 +211,45 @@ export function BrainView() {
 
 	return (
 		<main className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-8">
-			<div className="mx-auto max-w-5xl space-y-6">
-				{/* Top Bar */}
-				<div className="flex flex-wrap items-start justify-between gap-4">
-					<div className="flex items-center gap-3">
-						<div className="flex size-11 items-center justify-center rounded-2xl border border-blue-500/30 bg-blue-500/10 text-blue-400">
-							<Brain className="size-6" />
-						</div>
-						<div>
-							<h1 className="text-2xl font-semibold tracking-tight text-foreground">
-								Second Brain
-							</h1>
-							<p className="text-xs text-muted-foreground">
-								{categories.length} nested categories · {activeCount} active facts &amp; decisions ·{" "}
-								{supersededCount} superseded revisions · Synced to{" "}
-								<span className="font-mono text-[11px]">{brainDir || "brain/"}</span>
-							</p>
-						</div>
+			<div className="mx-auto max-w-4xl space-y-6">
+				{/* Clean ChatGPT-style Top Bar */}
+				<div className="flex flex-wrap items-start justify-between gap-4 border-b border-border/70 pb-5">
+					<div className="min-w-0">
+						<h1 className="text-2xl font-semibold tracking-tight text-foreground">
+							Second Brain
+						</h1>
+						<p className="mt-1 text-xs text-muted-foreground">
+							{categories.length} categories · {activeCount} active ·{" "}
+							{supersededCount} history ·{" "}
+							<span className="font-mono text-[11px]">{brainDir || "brain/"}</span>
+						</p>
 					</div>
-					<div className="flex flex-wrap items-center gap-2">
+					<div className="flex flex-wrap items-center gap-1.5">
 						<button
 							type="button"
 							onClick={() => setBrainGraphOpen(true)}
 							title="Open interactive Neural Brain Graph"
-							className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/35 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-400 transition-colors hover:bg-sky-500/20"
+							className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-[var(--sidebar-hover)]"
 						>
-							<Network className="size-3.5" />
-							Neural Graph
+							<Network className="size-3.5 text-muted-foreground" />
+							Graph
 						</button>
 						<button
 							type="button"
 							onClick={() => setBrainChatOpen(true)}
 							title="Manage Second Brain with AI Chat"
-							className="inline-flex items-center gap-1.5 rounded-xl border border-blue-500/35 bg-blue-500/10 px-3 py-2 text-xs font-medium text-blue-400 transition-colors hover:bg-blue-500/20"
+							className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-[var(--sidebar-hover)]"
 						>
-							<MessageSquareText className="size-3.5" />
+							<MessageSquareText className="size-3.5 text-muted-foreground" />
 							Brain Chat
 						</button>
 						<button
 							type="button"
 							onClick={() => void getDesktopApi().openBrainFolder()}
-							className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-[var(--sidebar-hover)]"
+							className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-[var(--sidebar-hover)] hover:text-foreground"
 						>
 							<FolderOpen className="size-3.5" />
-							Open Brain Folder
+							Folder
 						</button>
 						<button
 							type="button"
@@ -248,10 +259,10 @@ export function BrainView() {
 								setCatDescInput("");
 								setAddingCategory(true);
 							}}
-							className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-[var(--sidebar-hover)]"
+							className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-[var(--sidebar-hover)] hover:text-foreground"
 						>
 							<FolderPlus className="size-3.5" />
-							{selectedPath ? "Add Nested Category" : "New Category"}
+							{selectedPath ? "Subcategory" : "Category"}
 						</button>
 						<button
 							type="button"
@@ -259,16 +270,16 @@ export function BrainView() {
 								setEntryCategoryPath(selectedPath ?? "identity");
 								setAddingEntry(true);
 							}}
-							className="inline-flex items-center gap-1.5 rounded-xl bg-foreground px-3.5 py-2 text-xs font-medium text-background transition-opacity hover:opacity-90"
+							className="inline-flex items-center gap-1.5 rounded-full bg-foreground px-3.5 py-1.5 text-xs font-medium text-background transition-opacity hover:opacity-90"
 						>
 							<Plus className="size-3.5" />
-							Add Memory / Decision
+							Add
 						</button>
 					</div>
 				</div>
 
 				{/* Breadcrumbs + Search & Filter */}
-				<div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-muted/20 p-3">
+				<div className="flex flex-wrap items-center justify-between gap-3">
 					<nav aria-label="Brain categories breadcrumb" className="flex flex-wrap items-center gap-1 text-xs">
 						<button
 							type="button"
@@ -337,6 +348,82 @@ export function BrainView() {
 						</div>
 					</div>
 				</div>
+
+				{/* Spaced-Repetition Study Mastery (shown when quizzes have been taken) */}
+				{mastery.length > 0 && !selectedPath && !search.trim() ? (
+					<section className="space-y-2.5">
+						<div className="flex items-center justify-between gap-2">
+							<h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+								Study Mastery &amp; Spaced Repetition ({mastery.length})
+							</h2>
+						</div>
+						<div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+							{mastery.slice(0, 6).map((item) => {
+								const total = item.correctCount + item.wrongCount;
+								const pct = total > 0 ? Math.round((item.correctCount / total) * 100) : 0;
+								const isDue = item.nextReviewAt <= Date.now();
+								return (
+									<div
+										key={item.id}
+										className="flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-border/80 bg-muted/15 p-3"
+									>
+										<div className="flex items-start justify-between gap-2">
+											<p className="min-w-0 truncate text-xs font-semibold text-foreground">
+												{item.topic}
+											</p>
+											<span
+												className={cn(
+													"shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium",
+													isDue
+														? "bg-amber-500/15 text-amber-600 dark:text-amber-300"
+														: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300",
+												)}
+											>
+												{isDue ? "Due" : `In ${Math.max(1, Math.round(item.intervalDays))}d`}
+											</span>
+										</div>
+										<div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+											<span className="tabular-nums">
+												{pct}% · streak {item.streak}
+											</span>
+											<div className="flex items-center gap-1.5">
+												<button
+													type="button"
+													onClick={async () => {
+														const conv = await createConversation({
+															title: `Review: ${item.topic}`.slice(0, 46),
+														});
+														setActiveConversationId(conv.id);
+														void sendMessage(
+															conv.id,
+															`Give me a quick 3-question interactive quiz to review "${item.topic}" (especially mistakes I've made).`,
+															{ mode: "study" },
+														);
+													}}
+													className="font-medium text-foreground hover:underline"
+												>
+													Practice →
+												</button>
+												<button
+													type="button"
+													aria-label={`Delete mastery ${item.topic}`}
+													onClick={() => {
+														void getDesktopApi()
+															.deleteStudyMastery(item.id)
+															.then(() => refresh());
+													}}
+													className="text-muted-foreground hover:text-rose-500"
+												>
+													<Trash2 className="size-3" />
+												</button>
+											</div>
+										</div>
+									</div>
+								);
+							})}
+						</div>
+					</section>
+				) : null}
 
 				{/* Nested Category Grid */}
 				{displayedCategories.length > 0 && !search.trim() ? (

@@ -79,6 +79,14 @@ const himalApi = {
 	deleteBrainCategory: (id: string) =>
 		ipcRenderer.invoke("brain:deleteCategory", id),
 	openBrainFolder: () => ipcRenderer.invoke("brain:openFolder"),
+	listStudyMastery: () => ipcRenderer.invoke("study:list"),
+	recordQuizAttempt: (input: {
+		topic: string;
+		questionKey: string;
+		correct: boolean;
+		conversationId?: string | null;
+	}) => ipcRenderer.invoke("study:record", input),
+	deleteStudyMastery: (id: string) => ipcRenderer.invoke("study:delete", id),
 	brainChat: (payload: {
 		providerId: string;
 		modelId: string;
@@ -90,6 +98,8 @@ const himalApi = {
 		ipcRenderer.invoke("opencode:status", refresh),
 	launchOpencode: () => ipcRenderer.invoke("opencode:launch"),
 	listModels: (refresh = false) => ipcRenderer.invoke("models:list", refresh),
+	getModelHealth: () => ipcRenderer.invoke("models:health"),
+	clearModelCooldowns: () => ipcRenderer.invoke("models:clearCooldowns"),
 	getProviderKeyState: () => ipcRenderer.invoke("providers:getState"),
 	setProviderKey: (providerId: string, apiKey: string) =>
 		ipcRenderer.invoke("providers:setKey", providerId, apiKey),

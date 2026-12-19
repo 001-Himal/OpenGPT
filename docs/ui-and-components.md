@@ -6,8 +6,8 @@
 
 ## 1. Layout, Navigation & Canvas (`src/components/sidebar/app-shell.tsx`, `desktop-sidebar.tsx`)
 
-- **Clean Borderless Header:** Left side renders **only** `<ModelSelector>` (plus `"Show sidebar"` only when Canvas hides the sidebar). Right side houses `Temporary chat`, `Canvas`, and the compact **Model Settings** (`SlidersHorizontal`) popover (Share icon removed from top-right). Conversation prompt titles never clutter the top bar alongside the model name.
-- **Hover-to-Expand Collapsed Logo Rail:** When the desktop sidebar is collapsed (`collapsed === true`), hovering over the OpenGPT logo smoothly swaps in `<SidebarToggleIcon>` cleanly inline, and **New chat** sits right below it inside the sidebar — with zero duplicate toggle/new-chat buttons in the outer main header.
+- **Clean Borderless Header:** Left side renders **only** `<ModelSelector>` (with quick per-row model block buttons and a `Blocked (N)` view; plus `"Show sidebar"` only when Canvas hides the sidebar). Right side houses `Temporary chat`, `Canvas`, and the compact **Model Settings** (`SlidersHorizontal`) popover (Auto-router On/Off switch, strict `3s`/`5s`/`10s`/`15s` timer, unlimited model blocking + `+ More` picker, and `Unblock all`). Conversation prompt titles never clutter the top bar alongside the model name.
+- **Hover-to-Expand Collapsed Logo Rail, Clean New Chat & Unread Green Dots:** When the desktop sidebar is collapsed (`collapsed === true`), hovering over the OpenGPT logo smoothly swaps in `<SidebarToggleIcon>` cleanly inline, and **New chat** sits right below it inside the sidebar — with zero duplicate toggle/new-chat buttons in the outer main header. Repeatedly clicking **New chat** lands cleanly on the Home composer without creating empty `"New chat"` rows until a prompt is actually sent. Background-streaming or newly updated non-active chats display an emerald **green dot** (`unreadConversationIds` persisted in `localStorage`) that clears immediately when opened.
 - **Auto-Hide Sidebar on Canvas Expand:** Opening `CanvasPanel` (`canvasOpen === true`) automatically hides `<DesktopSidebar>` on desktop so Chat + Canvas editor/preview share full width; clicking the top-left sidebar toggle closes Canvas cleanly and restores the sidebar.
 - **Right-Edge Message Minimap (`src/components/chat/scroll-timeline.tsx`):** Segmented horizontal tick timeline beside the scroll area lets you hover to preview and click to jump directly to any prompt or turn.
 
@@ -25,11 +25,13 @@
 
 Instead of stacking full-width single-column rectangles, `src/components/ai-elements/response.tsx` splits responses into Markdown prose segments and fenced UI blocks (including live streaming ` ```openui ` fences) and arranges consecutive UI widgets on a **6-column responsive Bento Grid** (`grid-cols-1 md:grid-cols-6`):
 
-1. **Compact Multi-Size Bento Grids (` ```bento ` / ` ```grid ` in `src/components/ui-blocks/bento-block.tsx`):**
-   - Renders `{ items: [...] }` cards with varied column spans (`span`: `2` = 1/3 row, `3` = 1/2 row, `4` = 2/3 row, `6` = full row, or automatic organic `4+2` / `3+3` / `2+2+2` sizing) and varied non-red accents (`sky`, `emerald`, `violet`, `cyan`, `amber`, `indigo`).
-   - Supports compact metrics (`value`, `delta`), key-value rows, bullets, badges, tags, and short text notes mixed seamlessly between Markdown paragraphs.
-2. **Harmonious Sized OpenUI (`src/components/ui-blocks/openui-block.tsx`):**
-   - Matches app theme polarity (`mode="dark"` on elevated slate-graphite `#161b26` Dark / `#10141d` OLED with subtle border & gradient top accent bar; `mode="light"` on crisp white cards in Light mode) with compact padding (`src/index.css` strips redundant nested Card padding/borders).
+1. **Zero-Gap Bento Grids & Soft Creamy Pastel Colors (`src/lib/bento-layout.ts`, `src/components/ui-blocks/bento-block.tsx`, `src/index.css`):**
+   - `computeBalancedBentoSpans()` packs cards into 6-column rows and automatically expands any incomplete or lonely trailing row so **every row sums to 6 columns**—never leaving half a row empty.
+   - Uses subtle, creamy light pastel tints (`amber` cream, `sky`, `emerald`, `violet`, `cyan`, `indigo`) across cards and automatically renders rotating creamy pastel numbered pills (`1`, `2`, `3`, `4`...) on both Markdown `<ol>` lists (`.opengpt-prose ol`) and numbered `BentoBlock` items.
+   - Enforces `min-w-0`, `overflow-x-hidden`, and `[overflow-wrap:anywhere]` across Bento cards, `TableBlock`, Markdown tables, and `.openui-card-shell` so content wraps cleanly with **zero horizontal scrollbars** inside cards.
+2. **Balanced Natural Prose + Transparent Sized OpenUI (`src/components/ui-blocks/openui-block.tsx`):**
+   - Models keep conversational explanations in open Markdown outside UI blocks and emit small focused ` ```openui ` widgets only where visual components help (never wrapping the whole reply in one giant container).
+   - Card-grid OpenUI blocks (`SnippetCardBlock`, `OverviewCardBlock`, `ContextCardBlock`, etc.) render with a transparent outer host (no redundant outer box/background) while single widgets (`BarChart`, `Table`, `Steps`, `Form`) get a lightweight compact surface matching Dark/OLED or Light polarity.
    - Reads leading `// accent: sky | emerald | violet | amber` and `// size: third | half | wide | full` metadata comments so multiple OpenUI widgets sit side-by-side in one Bento row.
 3. **Instant-Reveal Practice MCQs (` ```quiz ` in `interactive-block.tsx`):**
    - Accepts `{ title, questions: [{ question, options, answerIndex, explanation }] }`.
@@ -37,3 +39,9 @@ Instead of stacking full-width single-column rectangles, `src/components/ai-elem
 4. **Persistent Study Checklists (` ```checklist ` in `interactive-block.tsx`):**
    - Accepts `{ title, subtitle?, accent?: "emerald"|"sky"|"amber"|"violet"|"rose", groups?: [{ heading, items }], items?: [...] }`.
    - Renders checkable items with animated progress percentage, persisted to `localStorage` per `conversationId + title`, plus a `"Practice next unchecked →"` prompt trigger.
+5. **Sandboxed Mermaid Diagrams (` ```mermaid ` in `mermaid-block.tsx`):**
+   - Dynamically loads `mermaid` (`securityLevel: "strict"`), renders SVG safely via `<img src="data:image/svg+xml;charset=utf-8,..." />` (zero `dangerouslySetInnerHTML`), includes **Diagram / Source** toggle, **Copy**, and **Open in Canvas**, and gracefully shows source text on syntax errors during streaming.
+6. **Interactive OpenStreetMap Maps (` ```map ` in `map-block.tsx`):**
+   - Zero-dependency Web Mercator slippy tile map supporting drag-pan, zoom `+/-`/`Reset`, pastel numbered clickable pins, SVG route polyline, ordered itinerary stop notes, offline grid fallback, and direct OpenStreetMap / Directions links.
+7. **Web Reference Image Galleries & Lightbox (` ```images ` in `image-gallery-block.tsx`):**
+   - Paired with `search_images` (Wikimedia Commons + Openverse keyless attributed search). Deduplicates URLs, preserves source domain/author/license attribution, clearly labels **Web ref** vs **AI generated**, handles broken links gracefully, and provides a keyboard-accessible **Lightbox** modal (`ArrowLeft`/`ArrowRight`/`Escape`).

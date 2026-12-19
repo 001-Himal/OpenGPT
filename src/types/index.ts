@@ -194,7 +194,9 @@ export interface Settings extends SyncFields {
 	defaultModelId: string | null;
 	paidModelsEnabled: boolean;
 	blacklistedModels?: string[];
+	autoRouterEnabled?: boolean;
 	autoSwitchTimeoutSec?: number;
+	assistantPrefs?: import("../lib/assistant-prefs").AssistantPrefs;
 }
 
 /** Non-secret provider config only — provider keys are server env, never DB. */

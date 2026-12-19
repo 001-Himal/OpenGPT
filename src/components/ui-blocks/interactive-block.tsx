@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import { useBlockRuntime } from "@/components/message-renderer/block-context";
+import { getDesktopApi } from "@/lib/desktop";
 import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chat-store";
 
@@ -155,9 +156,24 @@ function QuizCard({ props }: { props: Record<string, unknown> }) {
 											key={oi}
 											type="button"
 											disabled={isRevealed}
-											onClick={() =>
-												setSelected((prev) => ({ ...prev, [qi]: oi }))
-											}
+											onClick={() => {
+												setSelected((prev) => ({ ...prev, [qi]: oi }));
+												if (q.answerIndex !== undefined) {
+													const isRight = oi === q.answerIndex;
+													try {
+														void getDesktopApi()
+															.recordQuizAttempt({
+																topic: title,
+																questionKey: `${title}:${q.question.slice(0, 90)}`,
+																correct: isRight,
+																conversationId: conversationId ?? null,
+															})
+															.catch(() => undefined);
+													} catch {
+														// Ignore when desktop bridge is unavailable (tests/browser)
+													}
+												}
+											}}
 											className={cn(
 												"flex w-full items-center gap-3 rounded-xl border px-3 py-2 text-left text-sm transition-colors",
 												isCorrect

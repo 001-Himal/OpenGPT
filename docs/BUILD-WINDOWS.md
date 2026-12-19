@@ -45,18 +45,26 @@ All user data stays strictly on this Windows machine (existing `%APPDATA%\himal-
    - Upgraded **Settings → Speech** with Whisper/Kokoro readiness cards, grouped male & female voice selection (American, British, Hindi, etc.), playback speed selector (`0.85x`–`1.25x`), and **Test voice** preview.
 3. **OpenGPT Rename & Data Preservation:**
    - Renamed UI surfaces, HTML `<title>`, window/tray titles, prompts, and export filenames from `HIMAL AI` to **OpenGPT** while preserving `%APPDATA%\himal-ai\` DB/keys and migrating localStorage keys.
-4. **Sidebar Toggle & Header Cleanup (`src/components/sidebar/app-shell.tsx`, `src/components/sidebar/desktop-sidebar.tsx`):**
+4. **Sidebar Toggle, Header Cleanup & Clean New Chat Flow (`src/components/sidebar/app-shell.tsx`, `src/components/sidebar/desktop-sidebar.tsx`, `src/components/sidebar/conversation-list.tsx`):**
    - When the sidebar is collapsed, hovering over the sidebar logo reveals the expand-sidebar icon; when expanded, the collapse button sits at the right end of the sidebar top row.
    - Removed duplicate outer header sidebar-toggle and **New chat** buttons outside the sidebar (keeping only `"Show sidebar"` when Canvas hides the sidebar).
-5. **Model Blacklist & Configurable Auto-Switch Timer (`src/components/chat/model-selector.tsx`, `src/stores/chat-store.ts`, `electron/db.ts`, `electron/main.ts`):**
-   - Replaced the top-right Share icon with a compact **Model Settings** icon opening a popover to block the active model permanently (`blacklistedModels`) or unblock models, and set the auto-switch timeout (`3s`, `5s`, `10s`, `15s`, or `Off`).
-   - Enforced `blacklistedModels` across `resolveModel()`, `conversations:create`, preflight routing, `model-resolved`, and `freeFallbacks`.
-   - Added exact `Promise.race` deadline enforcement and empty-stream fallback (plus `Off` disablement and Windows `taskkill` cleanup in `electron/opencode.ts`).
+   - Clicking **New chat** returns directly to the empty Home composer (`activeConversationId = null`) and prunes/hides unsent empty `"New chat"` drafts rather than flooding SQLite and the sidebar with duplicate empty `"New chat"` rows; a real conversation is created only once a first message is sent (`handleHomeSend`).
+5. **Auto-Router On/Off Toggle, Strict Wait Timer & Unlimited Model Blacklist (`src/components/chat/model-selector.tsx`, `src/stores/chat-store.ts`, `electron/db.ts`, `electron/main.ts`):**
+   - Replaced the top-right Share icon with a compact **Model Settings** icon opening a popover with an explicit **Auto-router On/Off** switch, wait timeout buttons (`3s`, `5s`, `10s`, `15s`), unlimited blocked-model management (**Block current**, **+ More** searchable model picker, scrollable list with **Unblock all**, plus per-row quick **Block** buttons in the left `<ModelSelector>` dropdown).
+   - Enforced `blacklistedModels` across `resolveModel()`, `conversations:create`, preflight routing, `model-resolved`, and `freeFallbacks` with no 3-model limit.
+   - Enforced exact `attemptDeadline` waiting (`waitWithSignal` + `Promise.race`) so stalls, early `rate_limited` / `provider_error` failures, and empty streams wait the full selected timer before switching, and turning Auto-router **Off** keeps execution strictly on the chosen model.
 6. **Second Brain AI Manager Chat & Neural Graph (`electron/brain.ts`, `src/components/brain/brain-chat-modal.tsx`, `src/components/brain/brain-graph-modal.tsx`):**
    - Added **Brain Chat** (`brain:chat` IPC) with its own model selector to audit, add, merge, or delete unwanted Second Brain entries directly.
    - Added an interactive **Neural Graph** popup visualizing core, category hubs, color-coded entry neurons, and related-context synapses vs isolated clusters with pan/zoom/drag, search highlighting, and quick delete.
-7. **Free-Flow Bento Grid & Compact Multi-Color OpenUI (`src/components/ui-blocks/bento-block.tsx`, `src/components/ai-elements/response.tsx`, `src/components/ui-blocks/openui-block.tsx`):**
+7. **Balanced Prose-First Bento Grids & Transparent OpenUI (`electron/main.ts`, `src/components/ui-blocks/bento-block.tsx`, `src/components/ai-elements/response.tsx`, `src/components/ui-blocks/openui-block.tsx`):**
    - Added 6-column responsive ` ```bento ` grids and sized ` ```openui ` modules (`// size: third|half|wide|full`) flowing naturally before, between, and after Markdown prose with varied non-red accents and live streaming support.
+   - Replaced the verbose `OPENUI_OFFICIAL_SYSTEM_PROMPT` injection in `electron/main.ts` with concise prose-first guidance so models write normal Markdown text mixed with small focused cards/widgets rather than wrapping whole replies inside one giant outer UI container.
+   - Updated `OpenUIBlock` (`hasInnerCards`) so card-grid OpenUI blocks render with a transparent outer host (`bg-transparent p-0`) and no redundant outer box/background.
+8. **Adaptive Interaction Engine, Personalization Toggles & Rich Media Blocks (2026-12-18):**
+   - Added `electron/interaction-engine.ts` (`classifyIntent`, `buildInteractionSystemPrompt`), `src/lib/assistant-prefs.ts`, and `settings.assistant_prefs_json` in `electron/db.ts`.
+   - Upgraded **Settings → Personalization** with Response length, Default persona, active profile preview, Reset defaults, and 14 behavior/UI/tool/memory toggles.
+   - Added `search_images` (Wikimedia Commons + Openverse keyless attributed image search), `ImageGalleryBlock` (with Lightbox), `MermaidBlock` (sandboxed SVG data URI), and `MapBlock` (interactive OpenStreetMap slippy tile map with pins & route polylines).
+   - Added `docs/assistant-interaction-spec.md` with the adapted system specification and honest completion matrix.
 
 ---
 
@@ -69,7 +77,7 @@ npm install
 # TypeScript strict check
 npx tsc --noEmit
 
-# Run Vitest unit & SQLite/RAG/provider tests (8 test files, 42 tests)
+# Run Vitest unit & SQLite/RAG/provider tests (9 test files, 49 tests)
 npm test
 
 # Run the Electron desktop app in dev mode (Vite HMR + Electron main)

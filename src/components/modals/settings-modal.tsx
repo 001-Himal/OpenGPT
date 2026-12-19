@@ -19,6 +19,15 @@ import { PrivacyTab } from "@/components/settings/privacy-tab";
 import { ProvidersTab } from "@/components/settings/providers-tab";
 import { useTts } from "@/hooks/use-speech";
 import {
+	ASSISTANT_TOGGLE_GROUPS,
+	ASSISTANT_TOGGLE_ITEMS,
+	DEFAULT_ASSISTANT_PREFS,
+	normalizeAssistantPrefs,
+	PERSONA_OPTIONS,
+	VERBOSITY_OPTIONS,
+	type AssistantPrefs,
+} from "@/lib/assistant-prefs";
+import {
 	getDesktopApi,
 	type SpeechStatusInfo,
 	type SpeechVoiceInfo,
@@ -53,6 +62,21 @@ function PersonalizationSection() {
 	const [subject, setSubject] = useState("");
 	const [content, setContent] = useState("");
 	const [savedNote, setSavedNote] = useState(false);
+	const [showPromptPreview, setShowPromptPreview] = useState(false);
+
+	const prefs = normalizeAssistantPrefs(settings?.assistantPrefs);
+
+	const updatePref = async <K extends keyof AssistantPrefs>(
+		key: K,
+		value: AssistantPrefs[K],
+	) => {
+		await save({
+			assistantPrefs: {
+				...prefs,
+				[key]: value,
+			},
+		});
+	};
 
 	useEffect(() => {
 		void loadMemories();
@@ -62,22 +86,40 @@ function PersonalizationSection() {
 		setInstructions(settings?.customInstructions ?? "");
 	}, [settings?.customInstructions]);
 
+	const activeCapabilitiesPreview = [
+		`Persona: ${prefs.personaStyle} | Verbosity: ${prefs.responseVerbosity}`,
+		`Auto-intent: ${prefs.autoIntentEnabled ? "ON" : "OFF"} | Teaching pipeline: ${prefs.teachingModeHelpers ? "ON" : "OFF"} | Challenge assumptions: ${prefs.criticalThinkingEnabled ? "ON" : "OFF"}`,
+		`Rich UI (Bento/OpenUI/Charts): ${prefs.richUiEnabled ? "ON" : "OFF"} | Pastel lists: ${prefs.pastelColorsEnabled ? "ON" : "OFF"} | Quizzes/Checklists: ${prefs.interactiveStudyEnabled ? "ON" : "OFF"}`,
+		`Mermaid diagrams: ${prefs.diagramsEnabled ? "ON" : "OFF"} | Maps: ${prefs.mapsEnabled ? "ON" : "OFF"} | Web reference images: ${prefs.imageSearchEnabled ? "ON" : "OFF"}`,
+		`Web search: ${prefs.webSearchEnabled ? "ON" : "OFF"} | Calculator/JS sandbox: ${prefs.codeToolsEnabled ? "ON" : "OFF"} | Memory recall: ${prefs.memoryEnabled ? "ON" : "OFF"} | Brain Dreaming: ${prefs.brainDreamingEnabled ? "ON" : "OFF"}`,
+	].join("\n");
+
 	return (
 		<div className="space-y-6">
 			<div>
-				<h3 className="text-sm font-semibold text-foreground">
-					Custom instructions
-				</h3>
-				<p className="mt-1 text-xs text-muted-foreground">
-					What would you like OpenGPT to know about you and how should it
-					respond?
-				</p>
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<div>
+						<h3 className="text-sm font-semibold text-foreground">
+							Custom instructions
+						</h3>
+						<p className="mt-1 text-xs text-muted-foreground">
+							What should OpenGPT know about you and how should it adapt?
+						</p>
+					</div>
+					<button
+						type="button"
+						onClick={() => setShowPromptPreview((v) => !v)}
+						className="rounded-lg border border-border px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-[var(--sidebar-hover)] hover:text-foreground"
+					>
+						{showPromptPreview ? "Hide active profile" : "Preview active profile"}
+					</button>
+				</div>
 				<textarea
 					value={instructions}
 					onChange={(e) => setInstructions(e.target.value)}
 					rows={4}
 					maxLength={8000}
-					placeholder="e.g., Be concise, prefer TypeScript examples, skip fluff…"
+					placeholder="e.g., Be concise, teach DSA using C++, prefer practical diagrams and MCQs, skip fluff…"
 					className="mt-2 w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-foreground/20"
 				/>
 				<div className="mt-2 flex items-center justify-between">
@@ -100,6 +142,128 @@ function PersonalizationSection() {
 						Save instructions
 					</button>
 				</div>
+				{showPromptPreview ? (
+					<pre className="mt-3 max-w-full whitespace-pre-wrap break-words rounded-xl border border-border/70 bg-muted/40 p-3 font-mono text-[11px] leading-relaxed text-muted-foreground">
+						{activeCapabilitiesPreview}
+						{instructions.trim() ? `\n\nCustom Instructions:\n${instructions.trim()}` : ""}
+					</pre>
+				) : null}
+			</div>
+
+			{/* Behavior, Visual UI, Tool & Memory Toggles */}
+			<div className="space-y-4 border-t border-border pt-5">
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<div>
+						<h3 className="text-sm font-semibold text-foreground">
+							Assistant behavior & UI toggles
+						</h3>
+						<p className="mt-0.5 text-xs text-muted-foreground">
+							Fine-tune how OpenGPT plans answers, picks visuals, uses tools, and manages memory.
+						</p>
+					</div>
+					<button
+						type="button"
+						disabled={!settings}
+						onClick={() => void save({ assistantPrefs: { ...DEFAULT_ASSISTANT_PREFS } })}
+						className="rounded-lg border border-border px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-[var(--sidebar-hover)] hover:text-foreground disabled:opacity-40"
+					>
+						Reset defaults
+					</button>
+				</div>
+
+				<div className="grid gap-3 sm:grid-cols-2">
+					<div className="space-y-1.5 rounded-xl border border-border/80 bg-muted/20 p-3">
+						<span className="text-xs font-semibold text-foreground">Response length</span>
+						<div className="grid grid-cols-3 gap-1">
+							{VERBOSITY_OPTIONS.map((opt) => (
+								<button
+									key={opt.value}
+									type="button"
+									disabled={!settings}
+									title={opt.hint}
+									onClick={() => void updatePref("responseVerbosity", opt.value)}
+									className={cn(
+										"rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors",
+										prefs.responseVerbosity === opt.value
+											? "border-foreground bg-foreground text-background"
+											: "border-border bg-background/60 text-muted-foreground hover:text-foreground",
+									)}
+								>
+									{opt.label}
+								</button>
+							))}
+						</div>
+					</div>
+					<div className="space-y-1.5 rounded-xl border border-border/80 bg-muted/20 p-3">
+						<span className="text-xs font-semibold text-foreground">Default persona</span>
+						<div className="flex flex-wrap gap-1">
+							{PERSONA_OPTIONS.map((opt) => (
+								<button
+									key={opt.value}
+									type="button"
+									disabled={!settings}
+									onClick={() => void updatePref("personaStyle", opt.value)}
+									className={cn(
+										"rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors",
+										prefs.personaStyle === opt.value
+											? "border-foreground bg-foreground text-background"
+											: "border-border bg-background/60 text-muted-foreground hover:text-foreground",
+									)}
+								>
+									{opt.label}
+								</button>
+							))}
+						</div>
+					</div>
+				</div>
+
+				{ASSISTANT_TOGGLE_GROUPS.map((group) => {
+					const items = ASSISTANT_TOGGLE_ITEMS.filter((it) => it.group === group.id);
+					return (
+						<div key={group.id} className="space-y-2">
+							<div>
+								<h4 className="text-xs font-semibold text-foreground">{group.title}</h4>
+								<p className="text-[11px] text-muted-foreground">{group.description}</p>
+							</div>
+							<div className="divide-y divide-border/60 rounded-xl border border-border/80 bg-muted/15">
+								{items.map((item) => {
+									const enabled = Boolean(prefs[item.key]);
+									return (
+										<div
+											key={item.key}
+											className="flex items-center justify-between gap-3 px-3 py-2.5"
+										>
+											<div className="min-w-0">
+												<p className="text-xs font-medium text-foreground">
+													{item.label}
+												</p>
+												<p className="text-[11px] leading-snug text-muted-foreground">
+													{item.description}
+												</p>
+											</div>
+											<button
+												type="button"
+												role="switch"
+												aria-checked={enabled}
+												aria-label={item.label}
+												disabled={!settings}
+												onClick={() => void updatePref(item.key, !enabled)}
+												className={cn(
+													"inline-flex h-6 w-11 shrink-0 items-center rounded-full border p-0.5 transition-colors disabled:opacity-40",
+													enabled
+														? "justify-end border-emerald-500/40 bg-emerald-500/80"
+														: "justify-start border-border bg-muted",
+												)}
+											>
+												<span className="size-4 rounded-full bg-white shadow-xs" />
+											</button>
+										</div>
+									);
+								})}
+							</div>
+						</div>
+					);
+				})}
 			</div>
 
 			<div className="border-t border-border pt-5">

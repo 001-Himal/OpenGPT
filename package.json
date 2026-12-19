@@ -1,6 +1,6 @@
 {
   "name": "himal-ai",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "OpenGPT — Local Windows Desktop AI Workspace (ChatGPT UI + OpenCode)",
   "main": "dist-electron/main.cjs",
@@ -48,6 +48,7 @@
     "katex": "^0.19.1",
     "lucide-react": "^1.89.0",
     "mammoth": "^1.13.1",
+    "mermaid": "^13.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-is": "^19.3.1",

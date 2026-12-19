@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { computeBalancedBentoSpans } from "../src/lib/bento-layout";
 import { parseBlocks, parseBlocksForMessage } from "../src/lib/blocks";
 
 /**
@@ -71,5 +72,17 @@ describe("parseBlocks hardening", () => {
 		}).not.toThrow();
 		expect(safe).toHaveLength(4);
 		expect(safe?.every((b) => b.type === "text")).toBe(true);
+	});
+});
+
+describe("computeBalancedBentoSpans", () => {
+	it("fills every 6-column row with zero blank halves or gaps", () => {
+		expect(computeBalancedBentoSpans([3])).toEqual([6]);
+		expect(computeBalancedBentoSpans([3, 3, 3])).toEqual([3, 3, 6]);
+		expect(computeBalancedBentoSpans([2, 2])).toEqual([3, 3]);
+		expect(computeBalancedBentoSpans(["auto", "auto", "auto", "auto", "auto"])).toEqual([
+			3, 3, 2, 2, 2,
+		]);
+		expect(computeBalancedBentoSpans([4, 3])).toEqual([6, 6]);
 	});
 });

@@ -70,7 +70,8 @@ export function SidebarContent({
 	onToggleCollapse,
 	onNavigate,
 }: SidebarContentProps) {
-	const createConversation = useChatStore((s) => s.createConversation);
+	const conversations = useChatStore((s) => s.conversations);
+	const deleteConversation = useChatStore((s) => s.deleteConversation);
 	const projects = useChatStore((s) => s.projects);
 
 	const activeView = useUiStore((s) => s.activeView);
@@ -84,7 +85,6 @@ export function SidebarContent({
 	const setNewProjectOpen = useUiStore((s) => s.setNewProjectOpen);
 	const toggleTemporaryChat = useUiStore((s) => s.toggleTemporaryChat);
 
-	const [newChatError, setNewChatError] = useState<string | null>(null);
 	const [ocStatus, setOcStatus] = useState<OpencodeStatusInfo | null>(null);
 	const settings = useSettingsStore((s) => s.settings);
 	const saveSettings = useSettingsStore((s) => s.save);
@@ -104,20 +104,22 @@ export function SidebarContent({
 			.catch(() => undefined);
 	}, []);
 
-	async function handleNewChat(): Promise<void> {
-		setNewChatError(null);
-		toggleTemporaryChat(false);
-		try {
-			const conversation = await createConversation();
-			setActiveConversationId(conversation.id);
-			onNavigate?.();
-		} catch (error) {
-			setNewChatError(
-				error instanceof Error && error.message === "no_model_configured"
-					? "No model configured. Configure OpenCode or add an API key in Settings."
-					: "Could not start a new chat. Please try again.",
-			);
+	function handleNewChat(): void {
+		const current = activeConversationId
+			? conversations.find((c) => c.id === activeConversationId)
+			: undefined;
+		if (current && current.messageCount === 0 && current.title === "New chat") {
+			void deleteConversation(current.id);
 		}
+		toggleTemporaryChat(false);
+		setActiveView("chat");
+		setActiveConversationId(null);
+		onNavigate?.();
+		requestAnimationFrame(() => {
+			document
+				.querySelector<HTMLTextAreaElement>('textarea[placeholder="Message OpenGPT"]')
+				?.focus();
+		});
 	}
 
 	const navButtonClass = (isActive: boolean) =>
@@ -333,12 +335,6 @@ export function SidebarContent({
 					<LibraryIcon className="size-[17px] shrink-0" />
 					<span>Library</span>
 				</button>
-
-				{newChatError ? (
-					<p role="alert" className="px-2 pt-1 text-xs text-red-400">
-						{newChatError}
-					</p>
-				) : null}
 			</div>
 
 			<div className="flex min-h-0 flex-1 flex-col overflow-y-auto">

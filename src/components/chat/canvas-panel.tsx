@@ -1,10 +1,20 @@
 "use client";
 
-import { useState } from "react";
-import { Check, Code2, Copy, Download, Eye, Sparkles, X } from "lucide-react";
+import { useMemo, useState } from "react";
+import {
+	Check,
+	Code2,
+	Copy,
+	Download,
+	Eye,
+	GitCompareArrows,
+	Sparkles,
+	X,
+} from "lucide-react";
 
 import { Response } from "@/components/ai-elements/response";
 import { getDesktopApi } from "@/lib/desktop";
+import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chat-store";
 import { useUiStore } from "@/stores/ui-store";
 
@@ -12,10 +22,60 @@ export interface CanvasPanelProps {
 	activeConversationId?: string;
 }
 
+interface DiffLine {
+	kind: "same" | "add" | "remove";
+	text: string;
+}
+
+function computeSimpleLineDiff(before: string, after: string): DiffLine[] {
+	const a = before.replace(/\r\n/g, "\n").split("\n");
+	const b = after.replace(/\r\n/g, "\n").split("\n");
+	const m = a.length;
+	const n = b.length;
+
+	// Guard against giant buffers — fall back to simple grouped compare
+	if (m * n > 90_000) {
+		const out: DiffLine[] = [];
+		for (const line of a) out.push({ kind: "remove", text: line });
+		for (const line of b) out.push({ kind: "add", text: line });
+		return out;
+	}
+
+	const dp: number[][] = Array.from({ length: m + 1 }, () =>
+		new Array<number>(n + 1).fill(0),
+	);
+	for (let i = m - 1; i >= 0; i--) {
+		for (let j = n - 1; j >= 0; j--) {
+			dp[i]![j] =
+				a[i] === b[j]
+					? dp[i + 1]![j + 1]! + 1
+					: Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
+		}
+	}
+
+	const out: DiffLine[] = [];
+	let i = 0;
+	let j = 0;
+	while (i < m && j < n) {
+		if (a[i] === b[j]) {
+			out.push({ kind: "same", text: a[i]! });
+			i++;
+			j++;
+		} else if (dp[i + 1]![j]! >= dp[i]![j + 1]!) {
+			out.push({ kind: "remove", text: a[i]! });
+			i++;
+		} else {
+			out.push({ kind: "add", text: b[j]! });
+			j++;
+		}
+	}
+	while (i < m) out.push({ kind: "remove", text: a[i++]! });
+	while (j < n) out.push({ kind: "add", text: b[j++]! });
+	return out;
+}
+
 /**
- * ChatGPT-style side-by-side Canvas workspace for writing and code.
- * Allows live editing, markdown/code preview, download, and one-click
- * AI refinement prompts sent back into the active conversation.
+ * ChatGPT-style side-by-side Canvas workspace with Edit, Preview, and line Diff views.
  */
 export function CanvasPanel({ activeConversationId }: CanvasPanelProps) {
 	const canvas = useUiStore((s) => s.canvas);
@@ -23,6 +83,13 @@ export function CanvasPanel({ activeConversationId }: CanvasPanelProps) {
 	const closeCanvas = useUiStore((s) => s.closeCanvas);
 	const sendMessage = useChatStore((s) => s.sendMessage);
 	const [copied, setCopied] = useState(false);
+
+	const diffLines = useMemo(() => {
+		if (canvas.viewMode !== "diff") return [];
+		return computeSimpleLineDiff(canvas.initialContent ?? "", canvas.content);
+	}, [canvas.viewMode, canvas.initialContent, canvas.content]);
+
+	const hasChanges = canvas.content !== (canvas.initialContent ?? "");
 
 	if (!canvas.open) return null;
 
@@ -72,28 +139,38 @@ export function CanvasPanel({ activeConversationId }: CanvasPanelProps) {
 					aria-label="Canvas title"
 					className="min-w-0 flex-1 bg-transparent text-sm font-semibold text-foreground focus:outline-none"
 				/>
-				<div className="flex items-center gap-1">
-					<button
-						type="button"
-						onClick={() =>
-							updateCanvas({
-								viewMode: canvas.viewMode === "edit" ? "preview" : "edit",
-							})
-						}
-						className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-[var(--sidebar-hover)] hover:text-foreground"
-					>
-						{canvas.viewMode === "edit" ? (
-							<>
-								<Eye className="size-3.5" />
-								<span>Preview</span>
-							</>
-						) : (
-							<>
-								<Code2 className="size-3.5" />
-								<span>Edit</span>
-							</>
-						)}
-					</button>
+				<div className="flex shrink-0 items-center gap-1">
+					<div className="mr-1 inline-flex rounded-lg border border-border bg-muted/30 p-0.5">
+						{(
+							[
+								{ id: "edit", label: "Edit", icon: Code2 },
+								{ id: "preview", label: "Preview", icon: Eye },
+								{ id: "diff", label: "Diff", icon: GitCompareArrows },
+							] as const
+						).map((tab) => {
+							const Icon = tab.icon;
+							const active = canvas.viewMode === tab.id;
+							return (
+								<button
+									key={tab.id}
+									type="button"
+									onClick={() => updateCanvas({ viewMode: tab.id })}
+									className={cn(
+										"inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors",
+										active
+											? "bg-background text-foreground shadow-xs"
+											: "text-muted-foreground hover:text-foreground",
+									)}
+								>
+									<Icon className="size-3" />
+									<span className="hidden sm:inline">{tab.label}</span>
+									{tab.id === "diff" && hasChanges ? (
+										<span className="size-1.5 rounded-full bg-emerald-500" />
+									) : null}
+								</button>
+							);
+						})}
+					</div>
 					<button
 						type="button"
 						onClick={() => void handleCopy()}
@@ -105,9 +182,9 @@ export function CanvasPanel({ activeConversationId }: CanvasPanelProps) {
 					</button>
 					<button
 						type="button"
-						onClick={handleDownload}
+						onClick={() => void handleDownload()}
 						aria-label="Download canvas"
-						title="Download"
+						title="Export file"
 						className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-[var(--sidebar-hover)] hover:text-foreground"
 					>
 						<Download className="size-4" />
@@ -135,6 +212,48 @@ export function CanvasPanel({ activeConversationId }: CanvasPanelProps) {
 							{`\`\`\`${canvas.language}\n${canvas.content}\n\`\`\``}
 						</Response>
 					)
+				) : canvas.viewMode === "diff" ? (
+					<div className="space-y-2">
+						{!hasChanges ? (
+							<p className="py-8 text-center text-xs text-muted-foreground">
+								No edits yet since opening this snapshot.
+							</p>
+						) : (
+							<>
+								<div className="flex items-center justify-between text-[11px] text-muted-foreground">
+									<span>
+										+{diffLines.filter((l) => l.kind === "add").length} / −
+										{diffLines.filter((l) => l.kind === "remove").length} lines vs opened snapshot
+									</span>
+									<button
+										type="button"
+										onClick={() => updateCanvas({ initialContent: canvas.content })}
+										className="rounded-md border border-border px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-[var(--sidebar-hover)]"
+									>
+										Accept snapshot
+									</button>
+								</div>
+								<pre className="overflow-x-hidden whitespace-pre-wrap break-words rounded-xl border border-border bg-muted/20 p-2 font-mono text-[12px] leading-5">
+									{diffLines.map((line, i) => (
+										<div
+											key={i}
+											className={cn(
+												"rounded px-1.5",
+												line.kind === "add" &&
+													"bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+												line.kind === "remove" &&
+													"bg-rose-500/15 text-rose-700 line-through dark:text-rose-300",
+												line.kind === "same" && "text-muted-foreground",
+											)}
+										>
+											{line.kind === "add" ? "+ " : line.kind === "remove" ? "− " : "  "}
+											{line.text || " "}
+										</div>
+									))}
+								</pre>
+							</>
+						)}
+					</div>
 				) : (
 					<textarea
 						value={canvas.content}

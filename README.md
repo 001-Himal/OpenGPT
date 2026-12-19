@@ -13,8 +13,10 @@ A **local-only Windows 10/11 desktop application** built with **Electron 45 + Vi
 | Doc | Purpose |
 |---|---|
 | [`prd.md`](prd.md) | Product Requirements: current architecture, SQLite + Hybrid RAG schema, implemented features & repository layout |
-| [`docs/second-brain-and-chatgpt-web-plan.md`](docs/second-brain-and-chatgpt-web-plan.md) | Research findings on ChatGPT Web + concrete implementation plan for the **Second Brain Grid** & conversational upgrades |
-| [`docs/opencode-v1-architecture.md`](docs/opencode-v1-architecture.md) | OpenCode v2 + OpenRouter `:free` + `429` auto-failover router architecture |
+| [`docs/assistant-interaction-spec.md`](docs/assistant-interaction-spec.md) | Adaptive interaction architecture, intent planner, dynamic system prompt, Personalization toggles & honest completion matrix |
+| [`docs/ui-and-components.md`](docs/ui-and-components.md) | Layout, Model Settings, zero-gap Bento grids, OpenUI, Mermaid diagrams, maps, image galleries & study blocks |
+| [`docs/second-brain-and-chatgpt-web-plan.md`](docs/second-brain-and-chatgpt-web-plan.md) | Nested Second Brain Grid, contradiction superseding, Brain Chat & Neural Graph |
+| [`docs/opencode-v1-architecture.md`](docs/opencode-v1-architecture.md) | OpenCode v2 + OpenRouter `:free` + retry countdown + failover router architecture |
 | [`docs/BUILD-WINDOWS.md`](docs/BUILD-WINDOWS.md) | Prerequisites, local data & speech paths, recent changelog, `npm run dev`, tests, and Windows `.exe` packaging |
 | [`docs/DEPLOY.md`](docs/DEPLOY.md) | Superseded legacy web deploy notes (kept for historical reference only) |
 
@@ -26,11 +28,12 @@ A **local-only Windows 10/11 desktop application** built with **Electron 45 + Vi
 - **Model Routing & Controls (`electron/providers.ts`, `electron/opencode.ts`, `electron/main.ts`, `src/components/chat/model-selector.tsx`):**
   - **OpenRouter `:free` catalog** with dynamic live model discovery (`https://openrouter.ai/api/v1/models`), filtered strictly to `$0` models when paid mode is off.
   - **OpenCode v2** auto-detection/auto-launch (`opencode.exe` server + sandboxed `chat` agent).
-  - **Permanent Model Blacklist & Configurable Auto-Switch Timer:** Top-right **Model Settings** icon lets you block unwanted models permanently across new chats, router selection, and failover, and set the auto-switch first-response timeout (`3s`, `5s`, `10s`, `15s`, or `Off`).
+  - **Auto-Router On/Off, Strict Wait Timer & Unlimited Model Blacklist:** Top-right **Model Settings** icon lets you toggle **Auto-router On/Off**, set a strict first-response wait timer (`3s`, `5s`, `10s`, or `15s` — waiting the full chosen duration even on early stalls/errors before switching), and permanently block/unblock any number of models (plus quick block buttons in the model dropdown).
   - **Automatic `429` / timeout / empty-stream failover** across configured non-blacklisted free models/providers, plus direct Groq / Gemini / NVIDIA / DeepSeek / custom OpenAI-compatible support (`%APPDATA%\himal-ai\provider-keys.json`).
 - **ChatGPT-Inspired Clean UI & Free-Flow Bento Layout (`src/`):**
   - Collapsible sidebar (`New chat`, `Second Brain`, `Library`, `Projects`, `Pinned`, `Recents`, profile/theme menu) where the collapsed logo reveals the expand-sidebar icon on hover/focus without duplicate outer header controls, plus borderless model header, `Temporary chat`, `Canvas` split pane, and `Ctrl+K` full-text search.
-  - **Light / Dark / OLED** themes, right-edge `ScrollTimeline`, **free-flow 6-column Bento Grids (` ```bento `)**, and **compact multi-color OpenUI (`thesysdev/openui`)** panels paired with inline Markdown prose.
+  - **Light / Dark / OLED** themes, right-edge `ScrollTimeline`, **zero-gap 6-column Bento Grids (` ```bento `)**, **creamy pastel numbered lists**, **compact OpenUI**, **Mermaid diagrams (` ```mermaid `)**, **interactive OpenStreetMap maps (` ```map `)**, and **attributed web reference image galleries (`search_images` + ` ```images ` Lightbox)** mixed cleanly with natural Markdown prose.
+  - **Adaptive Interaction Engine & Personalization Toggles (`electron/interaction-engine.ts`, `src/lib/assistant-prefs.ts`):** Auto-detects task intent/mode (conversation, teaching, brainstorming, research, coding, data, travel/maps) and lets you tweak **Response length**, **Default persona**, **Custom instructions**, and **14 behavior/UI/tool/memory toggles** in **Settings → Personalization** (with live active-profile preview).
   - **Second Brain AI Manager Chat & Neural Brain Graph (`src/components/brain/`):** Dedicated AI chat to audit, merge, or delete unwanted Brain entries using any enabled model, plus an interactive pan/zoom/draggable neuron network graph showing related-context synapses vs isolated clusters.
   - Gemini/Claude/ChatGPT-style **live Thinking & Progress Showcase** with elapsed timer (`Thinking… X.Xs`), source chips, and click-anywhere/click-rail collapse.
 - **Local Voice Dictation & Natural Read Aloud (`electron/speech.ts`, `electron/speech_worker.py`, `src/hooks/use-speech.ts`):**

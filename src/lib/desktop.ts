@@ -88,6 +88,26 @@ export interface SpeechStatusInfo {
 	error?: string;
 }
 
+export interface StudyMasteryItem {
+	id: string;
+	topic: string;
+	questionKey: string;
+	correctCount: number;
+	wrongCount: number;
+	streak: number;
+	easeFactor: number;
+	intervalDays: number;
+	nextReviewAt: number;
+	lastReviewedAt: number;
+	conversationId: string | null;
+	createdAt: number;
+	updatedAt: number;
+}
+
+export interface ModelHealthInfo {
+	cooldowns: Array<{ key: string; secondsLeft: number }>;
+}
+
 export interface HimalDesktopApi {
 	isDesktop: boolean;
 	getSettings: () => Promise<Settings>;
@@ -165,6 +185,14 @@ export interface HimalDesktopApi {
 	}) => Promise<BrainCategory>;
 	deleteBrainCategory: (id: string) => Promise<{ ok: boolean }>;
 	openBrainFolder: () => Promise<{ ok: boolean; dir: string }>;
+	listStudyMastery: () => Promise<StudyMasteryItem[]>;
+	recordQuizAttempt: (input: {
+		topic: string;
+		questionKey: string;
+		correct: boolean;
+		conversationId?: string | null;
+	}) => Promise<StudyMasteryItem>;
+	deleteStudyMastery: (id: string) => Promise<{ ok: boolean }>;
 	brainChat: (payload: {
 		providerId: string;
 		modelId: string;
@@ -177,6 +205,8 @@ export interface HimalDesktopApi {
 	getOpencodeStatus: (refresh?: boolean) => Promise<OpencodeStatusInfo>;
 	launchOpencode: () => Promise<OpencodeStatusInfo>;
 	listModels: (refresh?: boolean) => Promise<ModelsResponse>;
+	getModelHealth: () => Promise<ModelHealthInfo>;
+	clearModelCooldowns: () => Promise<{ ok: boolean }>;
 	getProviderKeyState: () => Promise<{
 		configuredKeys: string[];
 		custom: {

@@ -53,6 +53,8 @@ export function ConversationList({
 	const setActiveConversationId = useUiStore((s) => s.setActiveConversationId);
 	const storeActiveId = useUiStore((s) => s.activeConversationId);
 	const setShareConversationId = useUiStore((s) => s.setShareConversationId);
+	const unreadIds = useUiStore((s) => s.unreadConversationIds);
+	const streamingConvId = useChatStore((s) => s.streaming?.conversationId ?? null);
 
 	const [renamingId, setRenamingId] = useState<string | null>(null);
 	const [renameValue, setRenameValue] = useState("");
@@ -65,7 +67,11 @@ export function ConversationList({
 	const activeId = activeConversationId ?? storeActiveId ?? undefined;
 
 	const visible = [...conversations]
-		.filter((c) => c.archivedAt == null)
+		.filter(
+			(c) =>
+				c.archivedAt == null &&
+				!(c.messageCount === 0 && c.title === "New chat" && c.id !== activeId),
+		)
 		.sort(
 			(a, b) =>
 				(b.lastMessageAt ?? b.updatedAt) -
@@ -143,6 +149,11 @@ export function ConversationList({
 	) : null;
 
 	if (collapsed) {
+		const hasUnread = visible.some(
+			(c) =>
+				c.id !== activeId &&
+				(unreadIds.includes(c.id) || streamingConvId === c.id),
+		);
 		return (
 			<nav
 				aria-label="Conversation history"
@@ -150,6 +161,13 @@ export function ConversationList({
 				className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto px-1.5 py-2"
 			>
 				{errorAlert}
+				{hasUnread ? (
+					<span
+						aria-label="Updated chats available"
+						title="Updated chats"
+						className="mt-1 size-2 rounded-full bg-emerald-500"
+					/>
+				) : null}
 				{visible.length === 0 ? (
 					<p className="sr-only">No conversations yet</p>
 				) : null}
@@ -159,6 +177,8 @@ export function ConversationList({
 
 	function renderRow(conversation: Conversation) {
 		const active = conversation.id === activeId;
+		const isUnread = !active && unreadIds.includes(conversation.id);
+		const isBackgroundStreaming = !active && streamingConvId === conversation.id;
 
 		if (confirmingDeleteId === conversation.id) {
 			return (
@@ -226,9 +246,26 @@ export function ConversationList({
 						setActiveConversationId(conversation.id);
 						onNavigate?.();
 					}}
-					className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2.5 text-left text-[13.5px] leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/30"
+					className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left text-[13.5px] leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/30"
 				>
-					<span className="truncate">{conversation.title}</span>
+					{isUnread || isBackgroundStreaming ? (
+						<span
+							aria-label={isBackgroundStreaming ? "Generating response" : "Updated chat"}
+							title={isBackgroundStreaming ? "Generating…" : "New reply"}
+							className={cn(
+								"size-2 shrink-0 rounded-full bg-emerald-500",
+								isBackgroundStreaming && "animate-pulse",
+							)}
+						/>
+					) : null}
+					<span
+						className={cn(
+							"truncate",
+							(isUnread || isBackgroundStreaming) && "font-medium text-foreground",
+						)}
+					>
+						{conversation.title}
+					</span>
 				</button>
 				<DropdownMenu>
 					<DropdownMenuTrigger asChild>

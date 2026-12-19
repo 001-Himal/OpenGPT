@@ -45,6 +45,20 @@ function normalizeUrl(raw: string): string {
 	}
 }
 
+async function fetchWithTimeout(
+	url: string,
+	init: RequestInit = {},
+	timeoutMs = 5500,
+): Promise<Response> {
+	const ctrl = new AbortController();
+	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+	try {
+		return await fetch(url, { ...init, signal: ctrl.signal });
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 export function parseExaMcpPayload(rawBody: string): WebSearchResult[] {
 	const results: WebSearchResult[] = [];
 	const dataLines = rawBody
@@ -349,5 +363,182 @@ export async function searchWebLocal(
 		if (deduped.length >= limit) break;
 	}
 
+	return deduped;
+}
+
+export interface WebImageResult {
+	url: string;
+	thumbUrl: string;
+	title: string;
+	sourceUrl: string;
+	sourceDomain: string;
+	author?: string;
+	license?: string;
+	width?: number;
+	height?: number;
+	isGenerated: false;
+}
+
+function stripHtmlTags(raw: string): string {
+	return decodeHtmlEntities(raw.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+}
+
+async function searchWikimediaCommonsImages(
+	query: string,
+	limit: number,
+): Promise<WebImageResult[]> {
+	const endpoint =
+		`https://commons.wikimedia.org/w/api.php?action=query&generator=search` +
+		`&gsrnamespace=6&gsrsearch=${encodeURIComponent(query)}` +
+		`&gsrlimit=${Math.min(12, Math.max(4, limit * 2))}` +
+		`&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=800&format=json&origin=*`;
+	const res = await fetchWithTimeout(endpoint, {
+		headers: {
+			Accept: "application/json",
+			"User-Agent": "OpenGPTDesktop/1.0 (https://opengpt.local)",
+		},
+	});
+	if (!res.ok) return [];
+	const data = (await res.json()) as {
+		query?: {
+			pages?: Record<
+				string,
+				{
+					title?: string;
+					imageinfo?: Array<{
+						url?: string;
+						thumburl?: string;
+						descriptionurl?: string;
+						mime?: string;
+						width?: number;
+						height?: number;
+						extmetadata?: {
+							Artist?: { value?: string };
+							LicenseShortName?: { value?: string };
+							ImageDescription?: { value?: string };
+						};
+					}>;
+				}
+			>;
+		};
+	};
+	const pages = Object.values(data.query?.pages ?? {});
+	const out: WebImageResult[] = [];
+	for (const p of pages) {
+		const info = p.imageinfo?.[0];
+		if (!info?.url || !info.descriptionurl) continue;
+		const mime = (info.mime ?? "").toLowerCase();
+		if (
+			!mime.startsWith("image/") ||
+			mime === "image/tiff" ||
+			mime === "image/x-icon"
+		) {
+			continue;
+		}
+		if (info.width && info.width < 220 && mime !== "image/svg+xml") continue;
+		const titleRaw = (p.title ?? "").replace(/^File:/i, "").replace(/\.[a-z0-9]+$/i, "");
+		const desc = info.extmetadata?.ImageDescription?.value
+			? stripHtmlTags(info.extmetadata.ImageDescription.value).slice(0, 90)
+			: "";
+		out.push({
+			url: info.url,
+			thumbUrl: info.thumburl ?? info.url,
+			title: (titleRaw || desc || query).slice(0, 100),
+			sourceUrl: info.descriptionurl,
+			sourceDomain: "commons.wikimedia.org",
+			author: info.extmetadata?.Artist?.value
+				? stripHtmlTags(info.extmetadata.Artist.value).slice(0, 80)
+				: undefined,
+			license: info.extmetadata?.LicenseShortName?.value
+				? stripHtmlTags(info.extmetadata.LicenseShortName.value).slice(0, 40)
+				: undefined,
+			width: info.width,
+			height: info.height,
+			isGenerated: false,
+		});
+		if (out.length >= limit) break;
+	}
+	return out;
+}
+
+async function searchOpenverseImages(
+	query: string,
+	limit: number,
+): Promise<WebImageResult[]> {
+	const endpoint = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page_size=${Math.min(12, Math.max(4, limit))}`;
+	const res = await fetchWithTimeout(endpoint, {
+		headers: {
+			Accept: "application/json",
+			"User-Agent": "OpenGPTDesktop/1.0 (https://opengpt.local)",
+		},
+	});
+	if (!res.ok) return [];
+	const data = (await res.json()) as {
+		results?: Array<{
+			title?: string;
+			url?: string;
+			thumbnail?: string;
+			foreign_landing_url?: string;
+			creator?: string;
+			license?: string;
+			source?: string;
+			width?: number;
+			height?: number;
+		}>;
+	};
+	const out: WebImageResult[] = [];
+	for (const r of data.results ?? []) {
+		if (!r.url || !r.foreign_landing_url) continue;
+		if (!/^https?:\/\//i.test(r.url)) continue;
+		let domain = r.source ?? "";
+		try {
+			domain = new URL(r.foreign_landing_url).hostname.replace(/^www\./, "");
+		} catch {
+			// keep fallback
+		}
+		out.push({
+			url: r.url,
+			thumbUrl: r.thumbnail || r.url,
+			title: (r.title ?? query).slice(0, 100),
+			sourceUrl: r.foreign_landing_url,
+			sourceDomain: domain || "openverse.org",
+			author: r.creator?.slice(0, 80),
+			license: r.license ? `CC ${r.license.toUpperCase()}` : undefined,
+			width: r.width,
+			height: r.height,
+			isGenerated: false,
+		});
+		if (out.length >= limit) break;
+	}
+	return out;
+}
+
+/**
+ * Free, keyless web reference image search (Wikimedia Commons + Openverse).
+ * Preserves attribution, original page links, and marks every result `isGenerated: false`.
+ */
+export async function searchWebImagesLocal(
+	q: string,
+	limit = 6,
+): Promise<WebImageResult[]> {
+	const query = q.trim();
+	if (!query) return [];
+	const [wikiSettled, openverseSettled] = await Promise.allSettled([
+		searchWikimediaCommonsImages(query, limit),
+		searchOpenverseImages(query, limit),
+	]);
+	const merged: WebImageResult[] = [];
+	if (openverseSettled.status === "fulfilled") merged.push(...openverseSettled.value);
+	if (wikiSettled.status === "fulfilled") merged.push(...wikiSettled.value);
+
+	const seen = new Set<string>();
+	const deduped: WebImageResult[] = [];
+	for (const img of merged) {
+		const key = normalizeUrl(img.url);
+		if (!key || seen.has(key)) continue;
+		seen.add(key);
+		deduped.push(img);
+		if (deduped.length >= limit) break;
+	}
 	return deduped;
 }

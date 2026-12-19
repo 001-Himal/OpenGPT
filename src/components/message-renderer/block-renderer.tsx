@@ -2,8 +2,11 @@ import type { ContentBlock } from "@/lib/blocks";
 import { BlockRuntimeContext } from "@/components/message-renderer/block-context";
 import { ChartBlock } from "@/components/ui-blocks/chart-block";
 import { CodeBlock } from "@/components/ui-blocks/code-block";
+import { ImageGalleryBlock } from "@/components/ui-blocks/image-gallery-block";
 import { InteractiveBlock } from "@/components/ui-blocks/interactive-block";
+import { MapBlock } from "@/components/ui-blocks/map-block";
 import { MarkdownBlock } from "@/components/ui-blocks/markdown-block";
+import { MermaidBlock } from "@/components/ui-blocks/mermaid-block";
 import { OpenUIBlock } from "@/components/ui-blocks/openui-block";
 import { TableBlock } from "@/components/ui-blocks/table-block";
 
@@ -98,6 +101,23 @@ function BlockView({ block }: { block: ContentBlock }) {
 			);
 		case "openuI":
 			return <OpenUIBlock lang={block.lang} />;
+		case "image_gallery":
+			return (
+				<ImageGalleryBlock
+					title={block.title}
+					images={block.images}
+				/>
+			);
+		case "diagram":
+			return <MermaidBlock syntax={block.syntax} title={block.title} />;
+		case "map":
+			return (
+				<MapBlock
+					title={block.title}
+					route={block.route}
+					locations={block.locations}
+				/>
+			);
 		case "image":
 			return (
 				<figure className="my-3">

@@ -52,22 +52,22 @@ export function TableBlock({
 			) : null}
 			<div
 				data-testid="table-scroll"
-				className="max-w-full overflow-x-auto"
+				className="max-w-full overflow-x-hidden rounded-xl border border-border/70"
 			>
-				<table className="w-full border-collapse text-sm">
+				<table className="w-full table-auto border-collapse text-sm [overflow-wrap:anywhere]">
 					<thead>
 						<tr>
 							{columns.map((column, i) => (
 								<th
 									key={`${column}-${i}`}
-									className="border-b border-border/80 px-3 py-2.5 text-left text-xs font-semibold text-muted-foreground"
+									className="border-b border-border/80 bg-muted/40 px-3 py-2.5 text-left text-xs font-semibold whitespace-normal break-words text-muted-foreground"
 								>
 									{column}
 								</th>
 							))}
 						</tr>
 					</thead>
-					<tbody className="[&_tr:last-child_td]:border-b-0">
+					<tbody className="[&_tr:last-child_td]:border-b-0 [&_td]:whitespace-normal [&_td]:break-words">
 						{rows.map((row, r) => (
 							<tr key={r} className="transition-colors hover:bg-white/[0.02]">
 								{row.map((cell, c) => (

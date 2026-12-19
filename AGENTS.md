@@ -9,7 +9,7 @@
 | Task | Command |
 |---|---|
 | TypeScript check | `npx tsc --noEmit` |
-| Run all tests (8 files, 42 tests) | `npm test` |
+| Run all tests (9 files, 50 tests) | `npm test` |
 | Run single test file | `npx vitest run tests/db.test.ts` |
 | Dev mode (Vite HMR + Electron) | `npm run dev` |
 | Production build (`dist/` + `dist-electron/`) | `npm run build` |
@@ -24,6 +24,7 @@
 | Windows build & paths | `docs/BUILD-WINDOWS.md` |
 | Model routing & IPC contract | `docs/opencode-v1-architecture.md` |
 | Second Brain & RAG engine | `docs/second-brain-and-chatgpt-web-plan.md` |
+| Adaptive interaction spec & status | `docs/assistant-interaction-spec.md` |
 | UI blocks, OpenUI & theming | `docs/ui-and-components.md` |
 
 ## Key Conventions

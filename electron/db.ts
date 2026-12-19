@@ -3,6 +3,10 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import {
+	normalizeAssistantPrefs,
+	type AssistantPrefs,
+} from "../src/lib/assistant-prefs";
 import type {
 	BrainCategory,
 	BrainEntry,
@@ -108,6 +112,22 @@ export interface DbMemory {
 	deletedAt: number | null;
 }
 
+export interface DbStudyMastery {
+	id: string;
+	topic: string;
+	questionKey: string;
+	correctCount: number;
+	wrongCount: number;
+	streak: number;
+	easeFactor: number;
+	intervalDays: number;
+	nextReviewAt: number;
+	lastReviewedAt: number;
+	conversationId: string | null;
+	createdAt: number;
+	updatedAt: number;
+}
+
 export interface DbSettings {
 	id: string;
 	theme: "system" | "light" | "dark" | "oled";
@@ -119,7 +139,9 @@ export interface DbSettings {
 	opencodeUrl: string | null;
 	speechVoice: string | null;
 	blacklistedModels: string[];
+	autoRouterEnabled: boolean;
 	autoSwitchTimeoutSec: number;
+	assistantPrefs: AssistantPrefs;
 	version: number;
 	createdAt: number;
 	updatedAt: number;
@@ -213,7 +235,9 @@ export class LocalDatabase {
 				opencode_url TEXT,
 				speech_voice TEXT,
 				blacklisted_models_json TEXT DEFAULT '[]' NOT NULL,
+				auto_router_enabled INTEGER DEFAULT 1 NOT NULL,
 				auto_switch_timeout_sec INTEGER DEFAULT 10 NOT NULL,
+				assistant_prefs_json TEXT DEFAULT '{}' NOT NULL,
 				created_at INTEGER NOT NULL,
 				updated_at INTEGER NOT NULL
 			);
@@ -306,6 +330,22 @@ export class LocalDatabase {
 				key_topics_json TEXT,
 				updated_at INTEGER NOT NULL
 			);
+
+			CREATE TABLE IF NOT EXISTS study_mastery (
+				id TEXT PRIMARY KEY,
+				topic TEXT NOT NULL,
+				question_key TEXT UNIQUE NOT NULL,
+				correct_count INTEGER DEFAULT 0 NOT NULL,
+				wrong_count INTEGER DEFAULT 0 NOT NULL,
+				streak INTEGER DEFAULT 0 NOT NULL,
+				ease_factor REAL DEFAULT 2.5 NOT NULL,
+				interval_days REAL DEFAULT 1 NOT NULL,
+				next_review_at INTEGER NOT NULL,
+				last_reviewed_at INTEGER NOT NULL,
+				conversation_id TEXT,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			);
 		`);
 		try {
 			this.db.exec("ALTER TABLE rag_chunks ADD COLUMN embedding_json TEXT");
@@ -319,6 +359,16 @@ export class LocalDatabase {
 		}
 		try {
 			this.db.exec("ALTER TABLE settings ADD COLUMN auto_switch_timeout_sec INTEGER DEFAULT 10 NOT NULL");
+		} catch {
+			// Column already exists
+		}
+		try {
+			this.db.exec("ALTER TABLE settings ADD COLUMN auto_router_enabled INTEGER DEFAULT 1 NOT NULL");
+		} catch {
+			// Column already exists
+		}
+		try {
+			this.db.exec("ALTER TABLE settings ADD COLUMN assistant_prefs_json TEXT DEFAULT '{}' NOT NULL");
 		} catch {
 			// Column already exists
 		}
@@ -1188,8 +1238,8 @@ export class LocalDatabase {
 			const now = Date.now();
 			this.db
 				.prepare(
-					`INSERT INTO settings (id, theme, custom_instructions, enter_to_send, default_provider_id, default_model_id, paid_models_enabled, opencode_url, speech_voice, blacklisted_models_json, auto_switch_timeout_sec, created_at, updated_at)
-					 VALUES ('app', 'dark', NULL, 1, NULL, NULL, 0, NULL, NULL, '[]', 10, ?, ?)`,
+					`INSERT INTO settings (id, theme, custom_instructions, enter_to_send, default_provider_id, default_model_id, paid_models_enabled, opencode_url, speech_voice, blacklisted_models_json, auto_router_enabled, auto_switch_timeout_sec, created_at, updated_at)
+					 VALUES ('app', 'dark', NULL, 1, NULL, NULL, 0, NULL, NULL, '[]', 1, 10, ?, ?)`,
 				)
 				.run(now, now);
 			return this.getSettings();
@@ -1204,10 +1254,23 @@ export class LocalDatabase {
 			blacklistedModels = [];
 		}
 		const rawTimeout = row.auto_switch_timeout_sec;
-		const autoSwitchTimeoutSec =
+		const parsedTimeout =
 			rawTimeout == null || !Number.isFinite(Number(rawTimeout))
 				? 10
 				: Math.max(0, Math.min(120, Math.round(Number(rawTimeout))));
+		const rawAutoRouter = row.auto_router_enabled;
+		const autoRouterEnabled =
+			rawAutoRouter == null
+				? parsedTimeout > 0
+				: Boolean(Number(rawAutoRouter)) && parsedTimeout > 0;
+		const autoSwitchTimeoutSec = parsedTimeout;
+		let assistantPrefs = normalizeAssistantPrefs(undefined);
+		try {
+			const rawPrefs = JSON.parse(String(row.assistant_prefs_json ?? "{}")) as unknown;
+			assistantPrefs = normalizeAssistantPrefs(rawPrefs);
+		} catch {
+			assistantPrefs = normalizeAssistantPrefs(undefined);
+		}
 		return {
 			id: "app",
 			theme: (row.theme as DbSettings["theme"]) ?? "dark",
@@ -1219,7 +1282,9 @@ export class LocalDatabase {
 			opencodeUrl: (row.opencode_url as string | null) ?? null,
 			speechVoice: (row.speech_voice as string | null) ?? null,
 			blacklistedModels,
+			autoRouterEnabled,
 			autoSwitchTimeoutSec,
+			assistantPrefs,
 			version: 1,
 			createdAt: Number(row.created_at),
 			updatedAt: Number(row.updated_at),
@@ -1234,17 +1299,32 @@ export class LocalDatabase {
 			patch.blacklistedModels !== undefined
 				? Array.from(new Set(patch.blacklistedModels.filter((x) => typeof x === "string" && x.trim())))
 				: current.blacklistedModels;
-		const nextTimeout =
+		const rawNextTimeout =
 			patch.autoSwitchTimeoutSec !== undefined &&
 			Number.isFinite(patch.autoSwitchTimeoutSec)
 				? Math.max(0, Math.min(120, Math.round(patch.autoSwitchTimeoutSec)))
 				: current.autoSwitchTimeoutSec;
+		const nextAutoRouterEnabled =
+			patch.autoRouterEnabled !== undefined
+				? Boolean(patch.autoRouterEnabled)
+				: patch.autoSwitchTimeoutSec !== undefined
+					? rawNextTimeout > 0
+					: current.autoRouterEnabled;
+		const nextTimeout =
+			nextAutoRouterEnabled && rawNextTimeout === 0 ? 10 : rawNextTimeout;
+		const nextAssistantPrefs =
+			patch.assistantPrefs !== undefined
+				? normalizeAssistantPrefs({
+						...current.assistantPrefs,
+						...patch.assistantPrefs,
+					})
+				: current.assistantPrefs;
 		this.db
 			.prepare(
 				`UPDATE settings SET
 					theme = ?, custom_instructions = ?, enter_to_send = ?,
 					default_provider_id = ?, default_model_id = ?, paid_models_enabled = ?,
-					opencode_url = ?, speech_voice = ?, blacklisted_models_json = ?, auto_switch_timeout_sec = ?, updated_at = ?
+					opencode_url = ?, speech_voice = ?, blacklisted_models_json = ?, auto_router_enabled = ?, auto_switch_timeout_sec = ?, assistant_prefs_json = ?, updated_at = ?
 				 WHERE id = 'app'`,
 			)
 			.run(
@@ -1279,7 +1359,9 @@ export class LocalDatabase {
 					? patch.speechVoice
 					: current.speechVoice,
 				JSON.stringify(nextBlacklist),
+				nextAutoRouterEnabled ? 1 : 0,
 				nextTimeout,
+				JSON.stringify(nextAssistantPrefs),
 				now,
 			);
 		return this.getSettings();
@@ -1848,6 +1930,131 @@ export class LocalDatabase {
 			}
 		}
 		return indexed;
+	}
+
+	private mapStudyMastery(row: Record<string, unknown>): DbStudyMastery {
+		return {
+			id: String(row.id),
+			topic: String(row.topic),
+			questionKey: String(row.question_key),
+			correctCount: Number(row.correct_count ?? 0),
+			wrongCount: Number(row.wrong_count ?? 0),
+			streak: Number(row.streak ?? 0),
+			easeFactor: Number(row.ease_factor ?? 2.5),
+			intervalDays: Number(row.interval_days ?? 1),
+			nextReviewAt: Number(row.next_review_at),
+			lastReviewedAt: Number(row.last_reviewed_at),
+			conversationId: (row.conversation_id as string | null) ?? null,
+			createdAt: Number(row.created_at),
+			updatedAt: Number(row.updated_at),
+		};
+	}
+
+	/** SM-2-lite spaced-repetition update for quiz answers. */
+	recordQuizAttempt(input: {
+		topic: string;
+		questionKey: string;
+		correct: boolean;
+		conversationId?: string | null;
+	}): DbStudyMastery {
+		const now = Date.now();
+		const topic = input.topic.trim().slice(0, 120) || "General";
+		const questionKey = input.questionKey.trim().toLowerCase().slice(0, 180) || topic.toLowerCase();
+		const existingRow = this.db
+			.prepare("SELECT * FROM study_mastery WHERE question_key = ?")
+			.get(questionKey) as Record<string, unknown> | undefined;
+
+		const prevCorrect = existingRow ? Number(existingRow.correct_count ?? 0) : 0;
+		const prevWrong = existingRow ? Number(existingRow.wrong_count ?? 0) : 0;
+		const prevStreak = existingRow ? Number(existingRow.streak ?? 0) : 0;
+		const prevEase = existingRow ? Number(existingRow.ease_factor ?? 2.5) : 2.5;
+		const prevInterval = existingRow ? Number(existingRow.interval_days ?? 1) : 1;
+
+		const correctCount = input.correct ? prevCorrect + 1 : prevCorrect;
+		const wrongCount = input.correct ? prevWrong : prevWrong + 1;
+		const streak = input.correct ? prevStreak + 1 : 0;
+		const easeFactor = input.correct
+			? Math.min(3.0, Number((prevEase + 0.08).toFixed(2)))
+			: Math.max(1.3, Number((prevEase - 0.2).toFixed(2)));
+		const intervalDays = input.correct
+			? streak === 1
+				? 1
+				: streak === 2
+					? 3
+					: Math.min(60, Math.round(prevInterval * easeFactor))
+			: 0.25; // Review missed items again in 6 hours
+		const nextReviewAt = now + Math.round(intervalDays * 24 * 60 * 60 * 1000);
+
+		if (existingRow) {
+			const id = String(existingRow.id);
+			this.db
+				.prepare(
+					`UPDATE study_mastery SET
+						topic = ?, correct_count = ?, wrong_count = ?, streak = ?,
+						ease_factor = ?, interval_days = ?, next_review_at = ?, last_reviewed_at = ?,
+						conversation_id = ?, updated_at = ?
+					 WHERE id = ?`,
+				)
+				.run(
+					topic,
+					correctCount,
+					wrongCount,
+					streak,
+					easeFactor,
+					intervalDays,
+					nextReviewAt,
+					now,
+					input.conversationId ?? (existingRow.conversation_id as string | null) ?? null,
+					now,
+					id,
+				);
+			const updated = this.db
+				.prepare("SELECT * FROM study_mastery WHERE id = ?")
+				.get(id) as Record<string, unknown>;
+			return this.mapStudyMastery(updated);
+		}
+
+		const id = randomUUID();
+		this.db
+			.prepare(
+				`INSERT INTO study_mastery (
+					id, topic, question_key, correct_count, wrong_count, streak,
+					ease_factor, interval_days, next_review_at, last_reviewed_at,
+					conversation_id, created_at, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			)
+			.run(
+				id,
+				topic,
+				questionKey,
+				correctCount,
+				wrongCount,
+				streak,
+				easeFactor,
+				intervalDays,
+				nextReviewAt,
+				now,
+				input.conversationId ?? null,
+				now,
+				now,
+			);
+		const inserted = this.db
+			.prepare("SELECT * FROM study_mastery WHERE id = ?")
+			.get(id) as Record<string, unknown>;
+		return this.mapStudyMastery(inserted);
+	}
+
+	listStudyMastery(limit = 60): DbStudyMastery[] {
+		const rows = this.db
+			.prepare(
+				`SELECT * FROM study_mastery ORDER BY next_review_at ASC, wrong_count DESC LIMIT ?`,
+			)
+			.all(limit) as Array<Record<string, unknown>>;
+		return rows.map((r) => this.mapStudyMastery(r));
+	}
+
+	deleteStudyMastery(id: string): void {
+		this.db.prepare("DELETE FROM study_mastery WHERE id = ?").run(id);
 	}
 }
 

@@ -26,7 +26,6 @@ import {
 	budgetTokensForContextWindow,
 } from "../src/lib/context/assemble";
 import { parseBlocksForMessage } from "../src/lib/blocks";
-import { OPENUI_OFFICIAL_SYSTEM_PROMPT } from "../src/lib/openui-official-prompt";
 import type { ChatMessageInput, StreamStep } from "../src/lib/providers/types";
 import type {
 	AttachmentRef,
@@ -44,6 +43,10 @@ import {
 } from "./brain";
 import { isModelBlacklisted, LocalDatabase } from "./db";
 import { parseAttachmentBuffer } from "./files";
+import {
+	buildInteractionSystemPrompt,
+	classifyIntent,
+} from "./interaction-engine";
 import {
 	discoverOpencode,
 	launchOpencodeService,
@@ -63,7 +66,7 @@ import {
 	synthesizeSpeech,
 	transcribeSpeech,
 } from "./speech";
-import { DESKTOP_TOOLS, executeDesktopTool } from "./tools";
+import { executeDesktopTool, getEnabledDesktopTools } from "./tools";
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -71,6 +74,32 @@ let db: LocalDatabase;
 let keyStore: LocalProviderKeyStore;
 let dataDir: string;
 const activeStreams = new Map<string, AbortController>();
+/** Temporary in-memory cooldowns so rate-limited/quota'd models aren't slammed repeatedly. */
+const modelCooldowns = new Map<string, number>();
+
+function isCoolingDown(providerId: string, modelId: string): boolean {
+	const now = Date.now();
+	const exact = modelCooldowns.get(`${providerId}:${modelId}`) ?? 0;
+	if (exact > now) return true;
+	if (providerId === "opencode" && modelId.startsWith("opencode/")) {
+		const pool = modelCooldowns.get("opencode-pool:opencode/*") ?? 0;
+		if (pool > now) return true;
+	}
+	return false;
+}
+
+function markCooldown(
+	providerId: string,
+	modelId: string,
+	ms: number,
+	quotaExhausted = false,
+): void {
+	const until = Date.now() + Math.max(10_000, ms);
+	modelCooldowns.set(`${providerId}:${modelId}`, until);
+	if (quotaExhausted && providerId === "opencode" && modelId.startsWith("opencode/")) {
+		modelCooldowns.set("opencode-pool:opencode/*", until);
+	}
+}
 
 const isSingleInstance = app.requestSingleInstanceLock();
 if (!isSingleInstance) {
@@ -373,6 +402,42 @@ function registerIpc(): void {
 		await shell.openPath(dir);
 		return { ok: true, dir };
 	});
+	ipcMain.handle("study:list", () => db.listStudyMastery(60));
+	ipcMain.handle(
+		"study:record",
+		(
+			_,
+			input: {
+				topic: string;
+				questionKey: string;
+				correct: boolean;
+				conversationId?: string | null;
+			},
+		) => db.recordQuizAttempt(input),
+	);
+	ipcMain.handle("study:delete", (_, id: string) => {
+		db.deleteStudyMastery(id);
+		return { ok: true };
+	});
+	ipcMain.handle("models:health", () => {
+		const now = Date.now();
+		const activeCooldowns: Array<{ key: string; secondsLeft: number }> = [];
+		for (const [key, until] of modelCooldowns.entries()) {
+			if (until > now) {
+				activeCooldowns.push({
+					key,
+					secondsLeft: Math.max(1, Math.ceil((until - now) / 1000)),
+				});
+			} else {
+				modelCooldowns.delete(key);
+			}
+		}
+		return { cooldowns: activeCooldowns };
+	});
+	ipcMain.handle("models:clearCooldowns", () => {
+		modelCooldowns.clear();
+		return { ok: true };
+	});
 	ipcMain.handle(
 		"brain:chat",
 		async (
@@ -477,11 +542,19 @@ function registerIpc(): void {
 			}
 
 			const settings = db.getSettings();
+			const assistantPrefs = settings.assistantPrefs;
+			const enabledTools = getEnabledDesktopTools(assistantPrefs);
+			const activeMode = payload.mode ?? "default";
+			const intentPlan = classifyIntent(
+				payload.displayText,
+				activeMode,
+				assistantPrefs,
+			);
 			const project = conv.projectId ? db.getProject(conv.projectId) : null;
 			const projectFiles = conv.projectId ? db.listProjectFiles(conv.projectId) : [];
-			const memories = db.listMemories();
+			const memories = assistantPrefs.memoryEnabled ? db.listMemories() : [];
 			const memoryPrefix =
-				memories.length > 0
+				assistantPrefs.memoryEnabled && memories.length > 0
 					? "User memories:\n" +
 						memories
 							.slice(0, 14)
@@ -492,6 +565,9 @@ function registerIpc(): void {
 			const ragHits = db.searchRag(payload.displayText, {
 				projectId: conv.projectId,
 				conversationId: conv.id,
+				...(assistantPrefs.memoryEnabled
+					? {}
+					: { sourceTypes: ["project_file", "chat_attachment"] }),
 				limit: 8,
 			});
 
@@ -555,8 +631,10 @@ function registerIpc(): void {
 
 			// Built-in live web search when Web Search / Deep Research composer mode is active
 			let searchContextAddon = "";
-			const activeMode = payload.mode ?? "default";
-			if (activeMode === "search" || activeMode === "deep-research") {
+			if (
+				assistantPrefs.webSearchEnabled &&
+				(activeMode === "search" || activeMode === "deep-research")
+			) {
 				const searchStepId = `pre-search-${randomUUID().slice(0, 8)}`;
 				emitStep({
 					id: searchStepId,
@@ -656,11 +734,9 @@ function registerIpc(): void {
 				}
 			}
 
-			const { brainSection, crossChatSection } = buildBrainPromptSnapshot(
-				db,
-				payload.displayText,
-				conv.id,
-			);
+			const { brainSection, crossChatSection } = assistantPrefs.memoryEnabled
+				? buildBrainPromptSnapshot(db, payload.displayText, conv.id)
+				: { brainSection: null, crossChatSection: null };
 
 			const assembled = assembleContext({
 				conversation: conv as unknown as Conversation,
@@ -675,14 +751,13 @@ function registerIpc(): void {
 					.filter(Boolean)
 					.join("\n\n") || null,
 				messages: historyRows,
-				settings: settings as unknown as Settings,
+				settings: {
+					...(settings as unknown as Settings),
+					// Avoid injecting customInstructions twice — buildInteractionSystemPrompt appends them with priority
+					customInstructions: null,
+				},
 				budgetTokens: budget,
 			});
-
-			const officialOpenUiSpec = OPENUI_OFFICIAL_SYSTEM_PROMPT.replace(
-				/^[^\n]+\n/,
-				"## OpenUI Lang Component Reference (`thesysdev/openui`)\nNOTE: Do NOT put your entire reply inside one giant OpenUI block unless building a dedicated full-screen dashboard. Prefer clean Markdown prose interleaved with MULTIPLE small, focused ` ```openui ` blocks (plus ` ```checklist ` / ` ```quiz ` widgets) where each ` ```openui ` block defines `root = Card([...])` per these component rules:\n",
-			);
 
 			const buildDesktopGuidance = (
 				runProviderId: string,
@@ -690,45 +765,21 @@ function registerIpc(): void {
 				runDisplayName: string,
 				runContextWindow: number,
 				runBudget: number,
-			): string => {
-				const resolvedTheme = settings.theme ?? "dark";
-				const contrastDescription =
-					resolvedTheme === "light"
-						? "User app is in LIGHT mode: UI cards render on crisp elevated light surfaces with varied colorful accents (sky, emerald, violet, cyan, amber)."
-						: `User app is in ${resolvedTheme.toUpperCase()} (dark) mode: UI cards render harmoniously on elevated slate-graphite surfaces with varied multi-color accents (sky, emerald, violet, cyan, amber).`;
-
-				const modelIdentityLine =
-					runModelId === "openrouter/free"
-						? `- Active Endpoint: OpenRouter Auto-Free router (${runModelId}) · Context: ~${runContextWindow.toLocaleString()} tokens · Mode: ${activeMode}. IMPORTANT: You are dynamically routed; NEVER guess or claim to be a stale/different model name (like big-pickle or opencode). If asked what model you are, answer accurately for your true underlying weights.`
-						: `- Active Model: ${runDisplayName} (${runProviderId}/${runModelId}) · Context Window: ~${runContextWindow.toLocaleString()} tokens · Mode: ${activeMode}. IMPORTANT: Identify yourself ONLY as ${runDisplayName} if asked — never claim an outdated or unrelated model name.`;
-
-				const runtimeContextBlock = [
-					"Runtime Environment & Full Context:",
-					`- App: OpenGPT Desktop (Windows) · Conversational Second Brain Platform · Date/Time: ${new Date().toLocaleString()}`,
-					modelIdentityLine,
-					`- Visual Theme: ${contrastDescription}`,
-					project ? `- Active Project: "${project.name}"${project.description ? ` — ${project.description}` : ""}` : null,
-				]
-					.filter(Boolean)
-					.join("\n");
-
-				const compactUiGuidance = [
-					"ChatGPT-Web Free-Flow Bento & Hybrid UI Guidance:",
-					"- You are **OpenGPT**, a personal ChatGPT-style conversational assistant & Second Brain — NOT an autonomous terminal coding agent. Match the user's languages, preferences, nested projects, and dated Brain decisions accurately. Never invent CLI/IDE tools (`question`, `bash`, `shell`, `read`, `write`, `edit`).",
-					"- **Free-Flow Hybrid Layout (Dense, Multi-Column Bento + Mixed Natural Text):**",
-					"  - NEVER stack giant full-width single-column cards or repeat one color (avoid red/rose unless it is a real error/warning). Pack rich information compactly!",
-					"  - Mix crisp natural Markdown prose **before, between, and after** compact UI rows so text and UI flow together naturally.",
-					"  - **1. Compact Multi-Size Bento Grids (` ```bento ` JSON):** Whenever presenting multiple facts, comparisons, KPIs, or side-by-side summaries, emit a ` ```bento ` JSON block (`{\"items\":[...]}`). It lays out cards on a 6-column grid (`span`: `2` = 1/3 row, `3` = 1/2 row, `4` = 2/3 row, `6` = full row) so 2 or 3 cards sit side-by-side naturally (`4+2`, `3+3`, `2+2+2`) with varied colors (`\"sky\"`, `\"emerald\"`, `\"violet\"`, `\"cyan\"`, `\"amber\"`, `\"indigo\"`)!",
-					"    Item fields: `{\"title\":\"...\",\"badge\":\"...\",\"value\":\"...\",\"delta\":\"...\",\"text\":\"...\",\"items\":[\"bullet\",{\"label\":\"Key\",\"value\":\"Val\"}],\"tags\":[\"...\"],\"tone\":\"sky|emerald|violet|cyan|amber|indigo\",\"span\":2|3|4|6}`",
-					"  - **2. Sized Modular OpenUI (` ```openui `):** For interactive widgets, charts, tables, forms, or steps, emit concise ` ```openui ` blocks and place 2 or 3 side-by-side in the same row using `// size: half` (1/2), `// size: third` (1/3), `// size: wide` (2/3), or `// size: full` alongside `// accent: sky | emerald | violet | amber`. Positional args ONLY (`Comp(a, b)`).",
-					"  - **3. Interactive Study Checklists (` ```checklist ` JSON) & Quizzes (` ```quiz ` JSON):** Use `{\"title\":\"...\",\"accent\":\"emerald|sky|violet\",\"size\":\"half|full\",\"groups\":[{\"heading\":\"...\",\"items\":[{\"label\":\"...\",\"note\":\"...\"}]}]}` for checklists, and `{\"title\":\"...\",\"questions\":[{\"question\":\"...\",\"options\":[...],\"answerIndex\":1,\"explanation\":\"...\"}]}` for MCQs.",
-					"- Use built-in tools (`web_search`, `fetch_webpage`, `search_documents`, `search_memories`, `save_memory`, `calculate`, `run_code`) whenever fresh lookup, uploaded PDFs/docs, or Second Brain recall helps.",
-				].join("\n");
-
-				return runBudget >= 20_000
-					? `${runtimeContextBlock}\n\n${compactUiGuidance}\n\n${officialOpenUiSpec}`
-					: `${runtimeContextBlock}\n\n${compactUiGuidance}`;
-			};
+			): string =>
+				buildInteractionSystemPrompt({
+					prefs: assistantPrefs,
+					plan: intentPlan,
+					customInstructions: settings.customInstructions,
+					runProviderId,
+					runModelId,
+					runDisplayName,
+					runContextWindow,
+					runBudget,
+					theme: settings.theme ?? "dark",
+					composerMode: activeMode,
+					projectName: project?.name ?? null,
+					projectDescription: project?.description ?? null,
+				});
 
 			const imageAttachments = (payload.attachments ?? []).filter(
 				(a) => a.kind === "image" && Boolean(a.previewUrl),
@@ -740,6 +791,8 @@ function registerIpc(): void {
 
 			const blacklist = settings.blacklistedModels ?? [];
 			const autoSwitchTimeoutSec = settings.autoSwitchTimeoutSec ?? 10;
+			const autoRouterEnabled =
+				(settings.autoRouterEnabled ?? true) && autoSwitchTimeoutSec > 0;
 
 			const preferredFallbackOrder = [
 				"google/gemma-4-31b-it:free",
@@ -759,14 +812,19 @@ function registerIpc(): void {
 						(imageAttachments.length === 0 || m.capabilities.vision || m.id === "openrouter/free"),
 				)
 				.sort((a, b) => {
+					const ca = isCoolingDown(a.providerId, a.id) ? 1 : 0;
+					const cb = isCoolingDown(b.providerId, b.id) ? 1 : 0;
+					if (ca !== cb) return ca - cb;
 					const ia = preferredFallbackOrder.indexOf(a.id);
 					const ib = preferredFallbackOrder.indexOf(b.id);
 					if (ia !== -1 || ib !== -1) {
 						return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
 					}
-					return a.providerId === conv.providerId ? -1 : 1;
-				})
-				.slice(0, 6);
+					// Prefer trying a different provider pool when failing over
+					if (a.providerId !== conv.providerId && b.providerId === conv.providerId) return -1;
+					if (a.providerId === conv.providerId && b.providerId !== conv.providerId) return 1;
+					return 0;
+				});
 
 			const activeIsBlocked = isModelBlacklisted(
 				blacklist,
@@ -774,9 +832,9 @@ function registerIpc(): void {
 				activeModelId,
 			);
 
-			// If saved model is outdated, missing, disabled, or blacklisted, auto-switch BEFORE sending
+			// If saved model is outdated, missing, disabled, or blacklisted, auto-switch ONLY when Auto-router is enabled
 			if (!activeProfile || !activeProfile.enabled || activeIsBlocked) {
-				if (freeFallbacks.length > 0) {
+				if (autoRouterEnabled && freeFallbacks.length > 0) {
 					const replacement = freeFallbacks.shift()!;
 					const prevLabel = activeModelId;
 					activeProviderId = replacement.providerId;
@@ -799,12 +857,14 @@ function registerIpc(): void {
 						label: `${activeIsBlocked ? "Skipped blocked model" : "Updated unavailable model"} ${prevLabel} → ${replacement.displayName}`,
 						status: "done",
 					});
-				} else if (activeIsBlocked) {
+				} else {
 					event.sender.send("chat:event", {
 						conversationId: conv.id,
 						type: "error",
 						code: "provider_error",
-						message: `Model "${activeModelId}" is blacklisted and no other free fallback model is available. Unblock a model or choose another one.`,
+						message: activeIsBlocked
+							? `Model "${activeModelId}" is blacklisted${!autoRouterEnabled ? " and Auto-router is off" : " and no other free fallback model is available"}. Unblock a model or select another one.`
+							: `Model "${activeModelId}" is unavailable${!autoRouterEnabled ? " and Auto-router is off" : ""}. Choose another model or turn Auto-router on.`,
 					});
 					event.sender.send("chat:event", {
 						conversationId: conv.id,
@@ -876,10 +936,10 @@ function registerIpc(): void {
 			];
 
 			try {
-				let allowTools = activeProviderId !== "opencode";
+				let allowTools =
+					activeProviderId !== "opencode" && !intentPlan.preferPlainProse;
 				let allowReasoningParam =
-					activeProviderId !== "opencode" &&
-					(activeMode === "think" || Boolean(modelProfile?.capabilities?.reasoning));
+					activeProviderId !== "opencode" && activeMode === "think";
 				const switchToNextFallback = (reason: string): boolean => {
 					if (fallbackIdx >= freeFallbacks.length) return false;
 					const nextModel = freeFallbacks[fallbackIdx++]!;
@@ -887,10 +947,10 @@ function registerIpc(): void {
 					activeProviderId = nextModel.providerId;
 					activeModelId = nextModel.id;
 					activeProfile = nextModel;
-					allowTools = activeProviderId !== "opencode";
+					allowTools =
+						activeProviderId !== "opencode" && !intentPlan.preferPlainProse;
 					allowReasoningParam =
-						activeProviderId !== "opencode" &&
-						Boolean(nextModel.capabilities.reasoning);
+						activeProviderId !== "opencode" && activeMode === "think";
 
 					const nextGuidance = buildDesktopGuidance(
 						nextModel.providerId,
@@ -926,7 +986,68 @@ function registerIpc(): void {
 					return true;
 				};
 
-				const canAutoSwitch = autoSwitchTimeoutSec > 0;
+				const canAutoSwitch = autoRouterEnabled && autoSwitchTimeoutSec > 0;
+				const MAX_SAME_MODEL_RETRIES = 4;
+				const RETRY_BACKOFF_MS = [1500, 2500, 4000, 6000] as const;
+
+				const waitWithSignal = (
+					ms: number,
+					signal: AbortSignal,
+				): Promise<boolean> => {
+					if (ms <= 0) return Promise.resolve(!signal.aborted);
+					if (signal.aborted) return Promise.resolve(false);
+					return new Promise((resolve) => {
+						const onAbort = () => {
+							clearTimeout(t);
+							resolve(false);
+						};
+						const t = setTimeout(() => {
+							signal.removeEventListener("abort", onAbort);
+							resolve(true);
+						}, ms);
+						signal.addEventListener("abort", onAbort, { once: true });
+					});
+				};
+
+				const waitWithCountdown = async (
+					ms: number,
+					stepId: string,
+					formatLabel: (secsLeft: number) => string,
+					doneLabel: string,
+				): Promise<boolean> => {
+					const endAt = Date.now() + Math.max(0, ms);
+					while (!controller.signal.aborted) {
+						const rem = endAt - Date.now();
+						if (rem <= 0) break;
+						const secsLeft = Math.max(1, Math.ceil(rem / 1000));
+						emitStep({
+							id: stepId,
+							kind: "thinking",
+							label: formatLabel(secsLeft),
+							status: "running",
+						});
+						const ok = await waitWithSignal(Math.min(1000, rem), controller.signal);
+						if (!ok) {
+							emitStep({
+								id: stepId,
+								kind: "thinking",
+								label: "Cancelled",
+								status: "done",
+							});
+							return false;
+						}
+					}
+					emitStep({
+						id: stepId,
+						kind: "thinking",
+						label: doneLabel,
+						status: "done",
+					});
+					return !controller.signal.aborted;
+				};
+
+				let attemptDeadline = 0;
+				let sameModelRetries = 0;
 				let maxRounds = 6;
 				for (let round = 0; round < maxRounds; round++) {
 					if (controller.signal.aborted) break;
@@ -937,7 +1058,17 @@ function registerIpc(): void {
 					}> = [];
 					let roundHadOutput = false;
 					let retryRound = false;
+					let retrySameModelImmediate = false;
 					let timedOut = false;
+					let pendingSwitchReason: string | null = null;
+					let pendingError: {
+						code: string;
+						message?: string;
+						retryable?: boolean;
+						retryAfterMs?: number;
+						quotaExhausted?: boolean;
+					} | null = null;
+					let terminalErrorEmitted = false;
 
 					const attemptCtrl = new AbortController();
 					const onParentAbort = () => attemptCtrl.abort();
@@ -948,14 +1079,17 @@ function registerIpc(): void {
 						!accumulatedBody &&
 						!accumulatedReasoning &&
 						canAutoSwitch;
-					const deadline = trackFirstToken
-						? Date.now() + autoSwitchTimeoutSec * 1000
-						: 0;
+					if (trackFirstToken && attemptDeadline === 0) {
+						attemptDeadline = Date.now() + autoSwitchTimeoutSec * 1000;
+					} else if (!trackFirstToken) {
+						attemptDeadline = 0;
+					}
+					const deadline = trackFirstToken ? attemptDeadline : 0;
 
 					const iter = streamDesktopChat(keyStore, activeProviderId, {
 						modelId: activeModelId,
 						messages: loopMessages,
-						...(allowTools ? { tools: DESKTOP_TOOLS } : {}),
+						...(allowTools && enabledTools.length > 0 ? { tools: enabledTools } : {}),
 						...(allowReasoningParam ? { reasoningEffort: "high" as const } : {}),
 						signal: attemptCtrl.signal,
 					})[Symbol.asyncIterator]();
@@ -1010,15 +1144,28 @@ function registerIpc(): void {
 								});
 							} else if (ev.type === "model-resolved" && ev.modelId) {
 								if (
-									canAutoSwitch &&
 									isModelBlacklisted(blacklist, activeProviderId, ev.modelId) &&
 									!roundHadOutput &&
-									!accumulatedBody &&
-									switchToNextFallback("resolved model was blacklisted")
+									!accumulatedBody
 								) {
 									attemptCtrl.abort();
 									void iter.return?.().catch(() => undefined);
-									retryRound = true;
+									if (canAutoSwitch && fallbackIdx < freeFallbacks.length) {
+										pendingSwitchReason = "resolved model was blacklisted";
+										pendingError = {
+											code: "provider_error",
+											message: `Upstream model "${ev.modelId}" is blacklisted.`,
+											retryable: false,
+										};
+									} else {
+										event.sender.send("chat:event", {
+											conversationId: conv.id,
+											type: "error",
+											code: "provider_error",
+											message: `Upstream model "${ev.modelId}" is blacklisted${!canAutoSwitch ? " and Auto-router is off" : ""}. Choose another model.`,
+										});
+										terminalErrorEmitted = true;
+									}
 									break;
 								}
 								if (ev.modelId !== activeModelId) {
@@ -1050,24 +1197,39 @@ function registerIpc(): void {
 								if (
 									(allowTools || allowReasoningParam) &&
 									!roundHadOutput &&
-									ev.code === "provider_error"
+									ev.code === "provider_error" &&
+									!ev.quotaExhausted
 								) {
 									if (allowReasoningParam) {
 										allowReasoningParam = false;
 									} else {
 										allowTools = false;
 									}
-									retryRound = true;
+									retrySameModelImmediate = true;
 									break;
 								}
-								if (
-									canAutoSwitch &&
-									!roundHadOutput &&
-									!accumulatedBody &&
-									(ev.code === "rate_limited" || ev.code === "provider_error") &&
-									switchToNextFallback("free fallback")
-								) {
-									retryRound = true;
+								if (!roundHadOutput && !accumulatedBody) {
+									pendingSwitchReason = ev.quotaExhausted
+										? "quota exhausted"
+										: ev.code === "rate_limited"
+											? "rate limited"
+											: ev.message?.slice(0, 60) || "provider error";
+									pendingError = {
+										code: ev.code,
+										message: ev.message,
+										retryable: ev.retryable,
+										retryAfterMs: ev.retryAfterMs,
+										quotaExhausted: ev.quotaExhausted,
+									};
+									if (ev.quotaExhausted) {
+										markCooldown(activeProviderId, activeModelId, 10 * 60_000, true);
+									} else if (ev.code === "rate_limited") {
+										markCooldown(
+											activeProviderId,
+											activeModelId,
+											Math.max(45_000, ev.retryAfterMs ?? 0),
+										);
+									}
 									break;
 								}
 								event.sender.send("chat:event", {
@@ -1076,38 +1238,122 @@ function registerIpc(): void {
 									code: ev.code,
 									message: ev.message,
 								});
+								terminalErrorEmitted = true;
+								break;
 							}
 						}
 					} catch (streamErr) {
-						if (!timedOut || controller.signal.aborted) {
+						if (
+							!controller.signal.aborted &&
+							!timedOut &&
+							!roundHadOutput &&
+							!accumulatedBody &&
+							!accumulatedReasoning
+						) {
+							pendingSwitchReason =
+								streamErr instanceof Error
+									? streamErr.message.slice(0, 60)
+									: "stream error";
+							pendingError = {
+								code: "provider_error",
+								message:
+									streamErr instanceof Error
+										? streamErr.message
+										: "Stream failed",
+								retryable: true,
+							};
+						} else if (!timedOut || controller.signal.aborted) {
 							throw streamErr;
 						}
 					} finally {
 						controller.signal.removeEventListener("abort", onParentAbort);
 					}
 
-					if (
-						!retryRound &&
-						canAutoSwitch &&
+					if (terminalErrorEmitted) {
+						break;
+					}
+					if (retrySameModelImmediate) {
+						maxRounds++;
+						continue;
+					}
+
+					const noOutputYet =
 						!controller.signal.aborted &&
 						!roundHadOutput &&
 						!accumulatedBody &&
 						!accumulatedReasoning &&
-						roundToolCalls.length === 0
-					) {
-						if (timedOut) {
-							if (switchToNextFallback(`no response in ${autoSwitchTimeoutSec}s`)) {
+						roundToolCalls.length === 0;
+
+					if (noOutputYet) {
+						// 1) Transient rate limit / 5xx / empty stream: retry the SAME model
+						// up to 4 times with an increasing backoff countdown before switching.
+						const shouldRetrySameModel =
+							!timedOut &&
+							!pendingError?.quotaExhausted &&
+							pendingError?.retryable !== false &&
+							sameModelRetries < MAX_SAME_MODEL_RETRIES;
+
+						if (shouldRetrySameModel) {
+							const retryIdx = sameModelRetries++;
+							const baseDelay =
+								RETRY_BACKOFF_MS[retryIdx] ?? RETRY_BACKOFF_MS[RETRY_BACKOFF_MS.length - 1]!;
+							const jitterMs = Math.floor(Math.random() * 350);
+							const waitMs = Math.max(
+								baseDelay + jitterMs,
+								pendingError?.retryAfterMs ?? 0,
+							);
+							const reasonLabel = pendingSwitchReason ?? "empty response";
+							const modelLabel = activeProfile?.displayName ?? activeModelId;
+							const ok = await waitWithCountdown(
+								waitMs,
+								`retry-wait-${round}`,
+								(secsLeft) =>
+									`${reasonLabel === "rate limited" ? "Rate limited" : "Retrying"} (${modelLabel}) — next try in ${secsLeft}s (${retryIdx + 1}/${MAX_SAME_MODEL_RETRIES})…`,
+								`Retried ${modelLabel} (${retryIdx + 1}/${MAX_SAME_MODEL_RETRIES})`,
+							);
+							if (ok) {
+								maxRounds++;
 								retryRound = true;
-							} else {
-								event.sender.send("chat:event", {
-									conversationId: conv.id,
-									type: "error",
-									code: "provider_error",
-									message: `Model did not respond within ${autoSwitchTimeoutSec}s and no fallback model is left. Try increasing the auto-switch timer or choosing another model.`,
-								});
 							}
-						} else if (switchToNextFallback("empty response")) {
-							retryRound = true;
+						} else if (canAutoSwitch && fallbackIdx < freeFallbacks.length) {
+							// 2) Only switch AFTER retries are exhausted (or stall/non-retryable)
+							// AND never switch before attemptDeadline!
+							const remainingMs =
+								deadline > 0 ? Math.max(0, deadline - Date.now()) : 0;
+							if (remainingMs > 0 && !timedOut) {
+								const reasonLabel = pendingSwitchReason ?? "empty response";
+								await waitWithCountdown(
+									remainingMs,
+									`autoswitch-wait-${round}`,
+									(secsLeft) =>
+										`Waiting ${secsLeft}s before auto-switch (${reasonLabel})…`,
+									`Timer reached — switching model`,
+								);
+							}
+							if (
+								!controller.signal.aborted &&
+								switchToNextFallback(
+									pendingSwitchReason ??
+										(timedOut
+											? `no response in ${autoSwitchTimeoutSec}s`
+											: "empty response"),
+								)
+							) {
+								attemptDeadline = 0;
+								sameModelRetries = 0;
+								retryRound = true;
+							}
+						} else if (!controller.signal.aborted) {
+							event.sender.send("chat:event", {
+								conversationId: conv.id,
+								type: "error",
+								code: pendingError?.code ?? "provider_error",
+								message:
+									pendingError?.message ??
+									(canAutoSwitch
+										? `Model did not respond within ${autoSwitchTimeoutSec}s and no fallback model is left.`
+										: `Model "${activeModelId}" failed to respond after ${sameModelRetries} retries (Auto-router is off).`),
+							});
 						}
 					}
 
@@ -1138,12 +1384,17 @@ function registerIpc(): void {
 							if (call.name === "web_search") {
 								kind = "search";
 								parsedLabel = `Searching "${String(a.query ?? "").slice(0, 50)}"`;
+							} else if (call.name === "search_images") {
+								kind = "search";
+								parsedLabel = `Searching images "${String(a.query ?? "").slice(0, 50)}"`;
 							} else if (call.name === "fetch_webpage") {
 								kind = "fetch";
 								const host = new URL(String(a.url ?? "")).hostname;
 								parsedLabel = `Reading ${host}`;
 							} else if (call.name === "calculate") {
 								parsedLabel = `Computing ${String(a.expression ?? "").slice(0, 40)}`;
+							} else if (call.name === "run_python") {
+								parsedLabel = "Running Python script";
 							} else if (call.name === "save_memory") {
 								parsedLabel = `Saving memory: ${String(a.subject ?? "")}`;
 							}
@@ -1236,7 +1487,12 @@ function registerIpc(): void {
 				});
 
 				// Non-blocking background Second Brain extraction ("dreaming"), summary & disk sync
-				if (!controller.signal.aborted && payload.displayText.trim()) {
+				if (
+					assistantPrefs.memoryEnabled &&
+					assistantPrefs.brainDreamingEnabled &&
+					!controller.signal.aborted &&
+					payload.displayText.trim()
+				) {
 					void runPostTurnBrainDream({
 						db,
 						dataDir,

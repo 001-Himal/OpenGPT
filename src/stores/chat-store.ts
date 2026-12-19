@@ -12,6 +12,7 @@ import type {
 	ProjectFileItem,
 } from "../types/index";
 import { useSettingsStore } from "./settings-store";
+import { useUiStore } from "./ui-store";
 
 export interface ChatStreamingState {
 	conversationId: string;
@@ -164,15 +165,28 @@ async function resolveModel(input?: {
 		(m) => m.enabled && !isClientModelBlacklisted(blacklist, m.providerId, m.id),
 	);
 	if (enabled.length === 0) throw new Error("no_model_configured");
-	const preferredIds = [
-		"google/gemma-4-31b-it:free",
-		"z-ai/glm-5.3:free",
-		"meta-llama/llama-3.3-70b-instruct:free",
-		"openrouter/free",
-		"llama-3.3-70b-versatile",
-		"gemini-2.5-flash",
-		"opencode/flint-v1.1-free",
-	];
+	const autoRouterEnabled =
+		(settings?.autoRouterEnabled ?? true) &&
+		(settings?.autoSwitchTimeoutSec ?? 10) > 0;
+	const preferredIds = autoRouterEnabled
+		? [
+				"google/gemma-4-31b-it:free",
+				"z-ai/glm-5.3:free",
+				"meta-llama/llama-3.3-70b-instruct:free",
+				"openrouter/free",
+				"llama-3.3-70b-versatile",
+				"gemini-2.5-flash",
+				"opencode/flint-v1.1-free",
+			]
+		: [
+				"google/gemma-4-31b-it:free",
+				"z-ai/glm-5.3:free",
+				"meta-llama/llama-3.3-70b-instruct:free",
+				"llama-3.3-70b-versatile",
+				"gemini-2.5-flash",
+				"opencode/flint-v1.1-free",
+				"openrouter/free",
+			];
 	const chosen =
 		preferredIds
 			.map((id) => enabled.find((m) => m.id === id))
@@ -264,6 +278,13 @@ export const useChatStore = create<ChatStoreState>()((set, get) => ({
 					},
 				});
 			} else if (ev.type === "done") {
+				const uiState = useUiStore.getState();
+				const isViewingThisChat =
+					uiState.activeView === "chat" &&
+					uiState.activeConversationId === ev.conversationId;
+				if (!isViewingThisChat && ev.assistantMessageId) {
+					uiState.markConversationUnread(ev.conversationId);
+				}
 				set((s) => ({
 					streaming:
 						s.streaming?.conversationId === ev.conversationId

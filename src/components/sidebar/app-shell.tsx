@@ -41,7 +41,7 @@ export function AppShell({
 	const theme = useSettingsStore((s) => s.settings?.theme);
 	const loadAll = useChatStore((s) => s.loadAll);
 	const initListeners = useChatStore((s) => s.initListeners);
-	const createConversation = useChatStore((s) => s.createConversation);
+	const deleteConversation = useChatStore((s) => s.deleteConversation);
 	const conversations = useChatStore((s) => s.conversations);
 	const loadSettings = useSettingsStore((s) => s.load);
 
@@ -50,25 +50,36 @@ export function AppShell({
 	const canvasOpen = useUiStore((s) => s.canvas.open);
 	const openCanvas = useUiStore((s) => s.openCanvas);
 	const closeCanvas = useUiStore((s) => s.closeCanvas);
-	const openSettings = useUiStore((s) => s.openSettings);
+	const setActiveView = useUiStore((s) => s.setActiveView);
 	const setActiveConversationId = useUiStore((s) => s.setActiveConversationId);
+	const setBrainChatRequested = useUiStore((s) => s.setBrainChatRequested);
 
 	const [collapsed, setCollapsed] = useState(false);
 	const [drawerOpen, setDrawerOpen] = useState(false);
 
-	const activeConv = activeConversationId
-		? conversations.find((c) => c.id === activeConversationId)
-		: undefined;
-
-	const handleNewChat = useCallback(async () => {
-		toggleTemporaryChat(false);
-		try {
-			const conversation = await createConversation();
-			setActiveConversationId(conversation.id);
-		} catch {
-			setActiveConversationId(null);
+	const handleNewChat = useCallback(() => {
+		const current = activeConversationId
+			? conversations.find((c) => c.id === activeConversationId)
+			: undefined;
+		if (current && current.messageCount === 0 && current.title === "New chat") {
+			void deleteConversation(current.id);
 		}
-	}, [createConversation, setActiveConversationId, toggleTemporaryChat]);
+		toggleTemporaryChat(false);
+		setActiveView("chat");
+		setActiveConversationId(null);
+		requestAnimationFrame(() => {
+			document
+				.querySelector<HTMLTextAreaElement>('textarea[placeholder="Message OpenGPT"]')
+				?.focus();
+		});
+	}, [
+		activeConversationId,
+		conversations,
+		deleteConversation,
+		setActiveConversationId,
+		setActiveView,
+		toggleTemporaryChat,
+	]);
 
 	useEffect(() => {
 		try {
@@ -124,6 +135,24 @@ export function AppShell({
 		if (!theme) return;
 		applyTheme(theme);
 	}, [theme]);
+
+	useEffect(() => {
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (!e.ctrlKey && !e.metaKey) return;
+			if (e.shiftKey && e.key.toLowerCase() === "m") {
+				e.preventDefault();
+				document
+					.querySelector<HTMLButtonElement>('[data-model-selector-trigger="true"]')
+					?.click();
+			} else if (e.shiftKey && e.key.toLowerCase() === "b") {
+				e.preventDefault();
+				setActiveView("brain");
+				setBrainChatRequested(true);
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [setActiveView, setBrainChatRequested]);
 
 	return (
 		<div

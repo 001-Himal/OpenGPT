@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { ArchiveRestore, Check, Copy, Download, Trash2, X } from "lucide-react";
 
+import { getDesktopApi } from "@/lib/desktop";
 import { blocksToPlainText } from "@/components/message-renderer/block-renderer";
 import { conversationToMarkdown } from "@/lib/data/export-import";
 import { downloadBlob } from "@/lib/data/download-export";
@@ -61,13 +62,18 @@ export function WorkspaceModals() {
 		}
 	};
 
-	const handleDownloadMd = () => {
+	const handleDownloadMd = async () => {
 		if (!shareConv) return;
 		const md = conversationToMarkdown(shareConv, shareMessages);
-		downloadBlob(
-			new Blob([md], { type: "text/markdown;charset=utf-8" }),
-			`${shareConv.title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "chat"}.md`,
-		);
+		const fileName = `${shareConv.title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "chat"}.md`;
+		try {
+			await getDesktopApi().saveFile(fileName, md);
+		} catch {
+			downloadBlob(
+				new Blob([md], { type: "text/markdown;charset=utf-8" }),
+				fileName,
+			);
+		}
 	};
 
 	return (
@@ -174,6 +180,8 @@ export function WorkspaceModals() {
 						<ul className="mt-4 space-y-2.5 text-sm">
 							{[
 								{ label: "Search chats", keys: "Ctrl + K" },
+								{ label: "Switch model", keys: "Ctrl + Shift + M" },
+								{ label: "Open Brain Chat", keys: "Ctrl + Shift + B" },
 								{ label: "Send message", keys: "Enter" },
 								{ label: "New line in composer", keys: "Shift + Enter" },
 								{ label: "Close modal", keys: "Esc" },
@@ -343,7 +351,7 @@ export function WorkspaceModals() {
 							</button>
 							<button
 								type="button"
-								onClick={handleDownloadMd}
+								onClick={() => void handleDownloadMd()}
 								className="inline-flex items-center justify-center gap-2 rounded-xl border border-border px-4 py-2 text-xs font-medium text-foreground hover:bg-[var(--sidebar-hover)]"
 							>
 								<Download className="size-3.5" />

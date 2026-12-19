@@ -109,6 +109,8 @@ export type StreamEvent =
 			code: string;
 			message: string;
 			retryable?: boolean;
+			retryAfterMs?: number;
+			quotaExhausted?: boolean;
 	  }
 	| {
 			type: "done";

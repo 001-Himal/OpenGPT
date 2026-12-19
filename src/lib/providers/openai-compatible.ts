@@ -22,26 +22,77 @@ interface ReasoningDetailItem {
 	content?: string;
 }
 
+function parseRetryAfterMs(headers?: Headers): number | undefined {
+	if (!headers) return undefined;
+	const msRaw = headers.get("retry-after-ms");
+	if (msRaw) {
+		const ms = Number(msRaw);
+		if (Number.isFinite(ms) && ms > 0) {
+			return Math.min(20_000, Math.round(ms));
+		}
+	}
+	const raw = headers.get("retry-after");
+	if (!raw) return undefined;
+	const secs = Number(raw);
+	if (Number.isFinite(secs) && secs > 0) {
+		return Math.min(20_000, Math.round(secs * 1000));
+	}
+	const dateMs = Date.parse(raw);
+	if (Number.isFinite(dateMs)) {
+		const diff = dateMs - Date.now();
+		if (diff > 0) return Math.min(20_000, diff);
+	}
+	return undefined;
+}
+
 function classifyStatusError(
 	statusCode?: number,
+	detail?: string,
+	retryAfterMs?: number,
 ): Extract<StreamEvent, { type: "error" }> {
-	if (statusCode === 429) {
+	const cleanDetail = detail?.trim();
+	const lower = (cleanDetail ?? "").toLowerCase();
+	const isRate =
+		statusCode === 429 ||
+		lower.includes("rate limit") ||
+		lower.includes("rate-limit") ||
+		lower.includes("too many requests");
+	const quotaExhausted =
+		lower.includes("free-limit") ||
+		lower.includes("free usage limit") ||
+		lower.includes("insufficient_quota") ||
+		lower.includes("credits exhausted");
+
+	if (isRate) {
 		return {
 			type: "error",
 			code: "rate_limited",
-			message: "Provider rate limited the request. Please retry shortly.",
-			retryable: true,
+			message:
+				cleanDetail ||
+				"Provider rate limited the request. Please retry shortly.",
+			retryable: !quotaExhausted,
+			...(retryAfterMs ? { retryAfterMs } : {}),
+			...(quotaExhausted ? { quotaExhausted: true } : {}),
 		};
 	}
+	const isTransient =
+		statusCode === undefined ||
+		statusCode === 408 ||
+		statusCode === 425 ||
+		statusCode >= 500 ||
+		lower.includes("overloaded") ||
+		lower.includes("temporarily unavailable") ||
+		lower.includes("timeout");
 	return {
 		type: "error",
 		code: "provider_error",
 		message:
-			statusCode !== undefined
+			cleanDetail ||
+			(statusCode !== undefined
 				? `Provider request failed with status ${statusCode}.`
-				: "Provider request failed.",
-		retryable:
-			statusCode !== undefined && statusCode >= 500 ? true : undefined,
+				: "Provider connection error."),
+		retryable: isTransient,
+		...(retryAfterMs ? { retryAfterMs } : {}),
 	};
 }
 
@@ -243,7 +294,31 @@ export function createOpenAICompatibleAdapter(
 			}
 
 			if (!response.ok || !response.body) {
-				yield classifyStatusError(response.status);
+				const retryAfterMs = parseRetryAfterMs(response.headers);
+				let errDetail = "";
+				try {
+					const rawText = await response.text();
+					try {
+						const parsed = JSON.parse(rawText) as {
+							error?: { message?: string; metadata?: { raw?: string } };
+							message?: string;
+						};
+						errDetail =
+							parsed.error?.metadata?.raw ??
+							parsed.error?.message ??
+							parsed.message ??
+							rawText;
+					} catch {
+						errDetail = rawText;
+					}
+				} catch {
+					errDetail = "";
+				}
+				yield classifyStatusError(
+					response.status,
+					errDetail.slice(0, 240),
+					retryAfterMs,
+				);
 				return;
 			}
 
@@ -269,6 +344,7 @@ export function createOpenAICompatibleAdapter(
 						if (!payload || payload === "[DONE]") continue;
 						let parsed: {
 							model?: string;
+							error?: { message?: string; code?: number | string };
 							choices?: Array<{
 								delta?: {
 									content?: string | null;
@@ -292,6 +368,18 @@ export function createOpenAICompatibleAdapter(
 							parsed = JSON.parse(payload) as typeof parsed;
 						} catch {
 							continue;
+						}
+
+						if (parsed.error) {
+							const numericCode =
+								typeof parsed.error.code === "number"
+									? parsed.error.code
+									: undefined;
+							yield classifyStatusError(
+								numericCode,
+								parsed.error.message?.slice(0, 240),
+							);
+							return;
 						}
 
 						if (

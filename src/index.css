@@ -197,8 +197,131 @@ body {
   box-shadow: none !important;
 }
 
+.openui-card-shell {
+  overflow-x: hidden;
+}
+
+.openui-card-shell * {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.openui-card-shell table {
+  width: 100%;
+  table-layout: auto;
+}
+
+.openui-card-shell th,
+.openui-card-shell td {
+  white-space: normal !important;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.openui-card-shell pre,
+.openui-card-shell code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.openui-card-shell [class*="overflow-x-auto"],
+.openui-card-shell [class*="overflow-auto"] {
+  overflow-x: hidden !important;
+}
+
 .openui-card-shell [class*="openui-card"] {
   gap: 0.65rem;
+}
+
+/* Soft creamy light pastel numbered badges for Markdown ordered lists */
+.opengpt-prose ol {
+  counter-reset: opengpt-ol;
+  list-style: none;
+  padding-left: 0;
+  margin-top: 0.6rem;
+  margin-bottom: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.opengpt-prose ol > li {
+  counter-increment: opengpt-ol;
+  position: relative;
+  padding-left: 2rem;
+  margin: 0;
+}
+
+.opengpt-prose ol > li::before {
+  content: counter(opengpt-ol);
+  position: absolute;
+  left: 0;
+  top: 0.25rem;
+  width: 1.35rem;
+  height: 1.35rem;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.opengpt-prose ol > li:nth-child(6n + 1)::before {
+  background: rgba(254, 243, 199, 0.92);
+  color: #92400e;
+}
+.opengpt-prose ol > li:nth-child(6n + 2)::before {
+  background: rgba(224, 242, 254, 0.92);
+  color: #075985;
+}
+.opengpt-prose ol > li:nth-child(6n + 3)::before {
+  background: rgba(209, 250, 229, 0.92);
+  color: #065f46;
+}
+.opengpt-prose ol > li:nth-child(6n + 4)::before {
+  background: rgba(237, 233, 254, 0.92);
+  color: #5b21b6;
+}
+.opengpt-prose ol > li:nth-child(6n + 5)::before {
+  background: rgba(207, 250, 254, 0.92);
+  color: #155e75;
+}
+.opengpt-prose ol > li:nth-child(6n + 6)::before {
+  background: rgba(255, 228, 230, 0.92);
+  color: #9f1239;
+}
+
+.dark .opengpt-prose ol > li:nth-child(6n + 1)::before,
+.oled .opengpt-prose ol > li:nth-child(6n + 1)::before {
+  background: rgba(253, 230, 138, 0.18);
+  color: #fde68a;
+}
+.dark .opengpt-prose ol > li:nth-child(6n + 2)::before,
+.oled .opengpt-prose ol > li:nth-child(6n + 2)::before {
+  background: rgba(125, 211, 252, 0.18);
+  color: #bae6fd;
+}
+.dark .opengpt-prose ol > li:nth-child(6n + 3)::before,
+.oled .opengpt-prose ol > li:nth-child(6n + 3)::before {
+  background: rgba(110, 231, 183, 0.18);
+  color: #a7f3d0;
+}
+.dark .opengpt-prose ol > li:nth-child(6n + 4)::before,
+.oled .opengpt-prose ol > li:nth-child(6n + 4)::before {
+  background: rgba(196, 181, 253, 0.18);
+  color: #ddd6fe;
+}
+.dark .opengpt-prose ol > li:nth-child(6n + 5)::before,
+.oled .opengpt-prose ol > li:nth-child(6n + 5)::before {
+  background: rgba(103, 232, 249, 0.18);
+  color: #a5f3fc;
+}
+.dark .opengpt-prose ol > li:nth-child(6n + 6)::before,
+.oled .opengpt-prose ol > li:nth-child(6n + 6)::before {
+  background: rgba(253, 164, 175, 0.18);
+  color: #fecdd3;
 }
 
 .openui-host-light .openui-text-content a,

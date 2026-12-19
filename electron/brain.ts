@@ -151,6 +151,23 @@ export function buildBrainPromptSnapshot(
 		);
 	}
 
+	const dueStudy = db
+		.listStudyMastery(8)
+		.filter((m) => m.nextReviewAt <= Date.now() || m.wrongCount > m.correctCount)
+		.slice(0, 5);
+	if (dueStudy.length > 0) {
+		crossParts.push(
+			"Spaced-Repetition Topics Needing Review (reinforce gently only if relevant):\n" +
+				dueStudy
+					.map((m) => {
+						const total = m.correctCount + m.wrongCount;
+						const pct = total > 0 ? Math.round((m.correctCount / total) * 100) : 0;
+						return `- ${m.topic}: ${pct}% accuracy (${m.correctCount}/${total}, streak ${m.streak})`;
+					})
+					.join("\n"),
+		);
+	}
+
 	return {
 		brainSection,
 		crossChatSection: crossParts.length > 0 ? crossParts.join("\n\n") : null,
@@ -252,6 +269,9 @@ function buildCompactTitle(userText: string): string {
 	return cleaned.length <= 46 ? cleaned : `${cleaned.slice(0, 43).trim()}...`;
 }
 
+const lastDreamLlmByProvider = new Map<string, number>();
+const DREAM_LLM_COOLDOWN_MS = 90_000;
+
 export async function runPostTurnBrainDream(opts: {
 	db: LocalDatabase;
 	dataDir: string;
@@ -302,12 +322,22 @@ export async function runPostTurnBrainDream(opts: {
 		});
 	}
 
-	// 3. Optional background LLM extraction (silent, non-blocking, strict 8s timeout)
+	// 3. Optional background LLM extraction (silent, non-blocking, strict timeout & quota guard).
+	// Skip hidden LLM extraction on OpenCode and OpenRouter `:free` models so we never
+	// double-hit strict free-tier rate limits right after the user's message.
+	const isRateLimitedFreeTier =
+		opts.providerId === "opencode" ||
+		(opts.providerId === "openrouter" &&
+			(opts.modelId === "openrouter/free" || opts.modelId.endsWith(":free")));
+	const lastDreamTs = lastDreamLlmByProvider.get(opts.providerId) ?? 0;
+	const dreamCooledDown = Date.now() - lastDreamTs >= DREAM_LLM_COOLDOWN_MS;
 	if (
-		opts.providerId !== "opencode" &&
-		userText.trim().length >= 12 &&
+		!isRateLimitedFreeTier &&
+		dreamCooledDown &&
+		userText.trim().length >= 16 &&
 		!/^(hi|hello|hey|ok|thanks|thank you)[!.]*$/i.test(userText.trim())
 	) {
+		lastDreamLlmByProvider.set(opts.providerId, Date.now());
 		try {
 			const existingActive = db
 				.listBrainEntries({ status: "active", limit: 35 })

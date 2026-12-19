@@ -1,8 +1,32 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import vm from "node:vm";
+import { promisify } from "node:util";
+import type { AssistantPrefs } from "../src/lib/assistant-prefs";
+
+const execFileAsync = promisify(execFile);
+
+function resolvePythonExecutable(): { cmd: string; prefix: string[] } | null {
+	const appData = process.env.APPDATA ?? "";
+	if (appData) {
+		const localVenv = join(appData, "himal-ai", "speech", "venv", "Scripts", "python.exe");
+		if (existsSync(localVenv)) {
+			return { cmd: localVenv, prefix: [] };
+		}
+	}
+	return { cmd: process.platform === "win32" ? "python" : "python3", prefix: [] };
+}
 import type { ToolDefinition } from "../src/lib/providers/types";
 import type { LocalDatabase } from "./db";
-import { crawlExaMcp, decodeHtmlEntities, searchWebLocal } from "./search";
+import {
+	crawlExaMcp,
+	decodeHtmlEntities,
+	searchWebImagesLocal,
+	searchWebLocal,
+} from "./search";
 
 export const DESKTOP_TOOLS: ToolDefinition[] = [
 	{
@@ -17,6 +41,28 @@ export const DESKTOP_TOOLS: ToolDefinition[] = [
 					query: {
 						type: "string",
 						description: "Clear search query",
+					},
+				},
+				required: ["query"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "search_images",
+			description:
+				"Search real, attributed web reference images (Wikimedia Commons & Openverse) for diagrams, landmarks, architecture, science, hardware, or visual inspiration. Returns image URLs, thumbnails, source links, and license attribution.",
+			parameters: {
+				type: "object",
+				properties: {
+					query: {
+						type: "string",
+						description: "Descriptive image search query",
+					},
+					limit: {
+						type: "number",
+						description: "Max images to return (1–6, default 4)",
 					},
 				},
 				required: ["query"],
@@ -72,6 +118,24 @@ export const DESKTOP_TOOLS: ToolDefinition[] = [
 					code: {
 						type: "string",
 						description: "JavaScript snippet using console.log(...) or returning a final value",
+					},
+				},
+				required: ["code"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "run_python",
+			description:
+				"Execute Python code locally in an isolated temp directory with a strict 4-second timeout and stripped secrets (no API keys). Great for math, number theory, stats, or Python snippet verification.",
+			parameters: {
+				type: "object",
+				properties: {
+					code: {
+						type: "string",
+						description: "Python 3 snippet using print(...) for output",
 					},
 				},
 				required: ["code"],
@@ -147,6 +211,17 @@ export const DESKTOP_TOOLS: ToolDefinition[] = [
 		},
 	},
 ];
+
+export function getEnabledDesktopTools(prefs: AssistantPrefs): ToolDefinition[] {
+	return DESKTOP_TOOLS.filter((tool) => {
+		const name = tool.function.name;
+		if (name === "web_search" || name === "fetch_webpage") return prefs.webSearchEnabled;
+		if (name === "search_images") return prefs.imageSearchEnabled;
+		if (name === "calculate" || name === "run_code" || name === "run_python") return prefs.codeToolsEnabled;
+		if (name === "search_memories" || name === "save_memory") return prefs.memoryEnabled;
+		return true;
+	});
+}
 
 function isPrivateHost(hostname: string): boolean {
 	const h = hostname.toLowerCase();
@@ -504,6 +579,71 @@ export async function executeDesktopTool(
 		}
 	}
 
+	if (name === "run_python") {
+		const code = String(args.code ?? "");
+		if (!code.trim()) {
+			return {
+				summary: "run_python skipped (empty code)",
+				resultJson: JSON.stringify({ error: "code is required" }),
+			};
+		}
+		const py = resolvePythonExecutable();
+		if (!py) {
+			return {
+				summary: "run_python unavailable (Python not found)",
+				resultJson: JSON.stringify({ error: "Python executable not found on this machine." }),
+			};
+		}
+		const sandboxDir = mkdtempSync(join(tmpdir(), "opengpt-py-"));
+		try {
+			const cleanEnv: NodeJS.ProcessEnv = {
+				PATH: process.env.PATH ?? "",
+				SYSTEMROOT: process.env.SYSTEMROOT ?? "",
+				TEMP: sandboxDir,
+				TMP: sandboxDir,
+				PYTHONIOENCODING: "utf-8",
+			};
+			const { stdout, stderr } = await execFileAsync(
+				py.cmd,
+				[...py.prefix, "-I", "-c", code],
+				{
+					cwd: sandboxDir,
+					env: cleanEnv,
+					timeout: 4000,
+					maxBuffer: 1024 * 1024,
+					windowsHide: true,
+				},
+			);
+			const outText = stdout.trim().slice(0, 6000);
+			const errText = stderr.trim().slice(0, 2000);
+			return {
+				summary: `Executed Python (${outText ? outText.split(/\r?\n/).length : 0} line${outText.split(/\r?\n/).length === 1 ? "" : "s"})`,
+				resultJson: JSON.stringify({
+					stdout: outText,
+					...(errText ? { stderr: errText } : {}),
+				}),
+			};
+		} catch (err) {
+			const e = err as { stdout?: string; stderr?: string; message?: string; killed?: boolean };
+			const msg = e.killed
+				? "Execution timed out (4s limit)."
+				: (e.stderr?.trim() || e.message || "Python execution failed").slice(0, 1200);
+			return {
+				summary: `run_python failed: ${msg.slice(0, 60)}`,
+				resultJson: JSON.stringify({
+					error: msg,
+					stdout: (e.stdout ?? "").trim().slice(0, 2000),
+				}),
+			};
+		} finally {
+			try {
+				rmSync(sandboxDir, { recursive: true, force: true });
+			} catch {
+				// ignore cleanup failure
+			}
+		}
+	}
+
 	if (name === "search_documents") {
 		const query = String(args.query ?? "").trim();
 		const projectOnly = Boolean(args.projectOnly);
@@ -544,6 +684,41 @@ export async function executeDesktopTool(
 				})),
 			}),
 		};
+	}
+
+	if (name === "search_images") {
+		const query = String(args.query ?? "").trim();
+		const rawLimit = Number(args.limit ?? 4);
+		const limit = Number.isFinite(rawLimit)
+			? Math.max(1, Math.min(6, Math.round(rawLimit)))
+			: 4;
+		if (!query) {
+			return {
+				summary: "search_images skipped (empty query)",
+				resultJson: JSON.stringify({ error: "query required", images: [] }),
+			};
+		}
+		try {
+			const images = await searchWebImagesLocal(query, limit);
+			return {
+				summary: `Found ${images.length} web reference image${images.length === 1 ? "" : "s"} for "${query}"`,
+				sources: images.slice(0, 4).map((img) => ({
+					title: img.title,
+					url: img.sourceUrl,
+				})),
+				resultJson: JSON.stringify({
+					query,
+					note: "All images below are retrieved web references (isGenerated: false). Preserve sourceUrl and license when rendering inside ```images JSON.",
+					images,
+				}),
+			};
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : "Image search failed";
+			return {
+				summary: `search_images failed: ${msg}`,
+				resultJson: JSON.stringify({ error: msg, images: [] }),
+			};
+		}
 	}
 
 	if (name === "save_memory") {

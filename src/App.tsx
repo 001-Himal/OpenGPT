@@ -3,6 +3,7 @@ import {
 	Bookmark,
 	Check,
 	Code2,
+	Download,
 	FileText,
 	Folder,
 	GraduationCap,
@@ -27,6 +28,7 @@ import {
 import { blocksToPlainText } from "@/components/message-renderer/block-renderer";
 import { AppShell } from "@/components/sidebar/app-shell";
 import { AttachmentChip } from "@/components/ui/file-preview-modal";
+import { getDesktopApi } from "@/lib/desktop";
 import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chat-store";
 import { useSettingsStore } from "@/stores/settings-store";
@@ -107,38 +109,68 @@ function LibraryView() {
 		return list;
 	}, [messagesById, bookmarkedIds]);
 
+	const handleExportLibrary = async () => {
+		if (savedMessages.length === 0) return;
+		const md = [
+			"# OpenGPT Library",
+			"",
+			`Exported ${new Date().toLocaleString()}`,
+			"",
+			...savedMessages.map(
+				(item, idx) =>
+					`## ${idx + 1}. Saved snippet\n\n${item.text}\n`,
+			),
+		].join("\n");
+		try {
+			await getDesktopApi().saveFile("opengpt-library.md", md);
+		} catch {
+			// ignore when bridge unavailable
+		}
+	};
+
 	return (
-		<main className="min-h-0 flex-1 overflow-y-auto px-4 py-8">
-			<div className="mx-auto max-w-4xl space-y-6">
-				<div>
-					<h1 className="text-2xl font-semibold tracking-tight">Library</h1>
-					<p className="mt-1 text-sm text-muted-foreground">
-						Bookmarked responses and saved snippets across your conversations.
-					</p>
+		<main className="min-h-0 flex-1 overflow-y-auto px-4 py-8 sm:px-6">
+			<div className="mx-auto max-w-3xl space-y-6">
+				<div className="flex flex-wrap items-end justify-between gap-3 border-b border-border/70 pb-4">
+					<div>
+						<h1 className="text-2xl font-semibold tracking-tight text-foreground">
+							Library
+						</h1>
+						<p className="mt-1 text-xs text-muted-foreground">
+							Saved responses across your conversations.
+						</p>
+					</div>
+					{savedMessages.length > 0 ? (
+						<button
+							type="button"
+							onClick={() => void handleExportLibrary()}
+							className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-[var(--sidebar-hover)]"
+						>
+							<Download className="size-3.5" />
+							Export .md
+						</button>
+					) : null}
 				</div>
 
 				{savedMessages.length === 0 ? (
-					<div className="rounded-2xl border border-dashed border-border p-12 text-center text-sm text-muted-foreground">
-						Your Library is empty. Click{" "}
+					<div className="py-16 text-center text-sm text-muted-foreground">
+						Your Library is empty. Use{" "}
 						<span className="font-medium text-foreground">… → Save to Library</span>{" "}
-						on any assistant response.
+						on any assistant reply.
 					</div>
 				) : (
-					<div className="space-y-3">
+					<div className="divide-y divide-border/70">
 						{savedMessages.map((item) => (
-							<div
-								key={item.id}
-								className="rounded-2xl border border-border bg-muted/20 p-4"
-							>
+							<article key={item.id} className="py-5 first:pt-1">
 								<div className="mb-2 flex items-center justify-between gap-2">
 									<button
 										type="button"
 										onClick={() => setActiveConversationId(item.convId)}
-										className="text-xs font-medium text-blue-400 hover:underline"
+										className="text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
 									>
 										Open conversation →
 									</button>
-									<div className="flex items-center gap-2">
+									<div className="flex items-center gap-1">
 										<button
 											type="button"
 											onClick={() =>
@@ -148,7 +180,7 @@ function LibraryView() {
 													content: item.text,
 												})
 											}
-											className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+											className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-[var(--sidebar-hover)] hover:text-foreground"
 										>
 											<CanvasIcon className="size-3.5" />
 											Canvas
@@ -156,17 +188,17 @@ function LibraryView() {
 										<button
 											type="button"
 											onClick={() => toggleBookmark(item.id)}
-											className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-red-400"
+											className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-[var(--sidebar-hover)] hover:text-rose-500"
 										>
 											<Bookmark className="size-3.5" />
 											Remove
 										</button>
 									</div>
 								</div>
-								<div className="max-h-48 overflow-hidden text-sm text-foreground/90">
+								<div className="max-h-52 overflow-hidden text-sm text-foreground/90">
 									<Response>{item.text.slice(0, 600)}</Response>
 								</div>
-							</div>
+							</article>
 						))}
 					</div>
 				)}
@@ -566,10 +598,11 @@ export function App() {
 
 		try {
 			const conv = await createConversation({
-				title: text.slice(0, 48),
+				title: text.trim().slice(0, 48) || "New chat",
 				providerId: settings?.defaultProviderId ?? undefined,
 				modelId: settings?.defaultModelId ?? undefined,
 			});
+			setStarterText("");
 			setActiveConversationId(conv.id);
 			void sendMessage(conv.id, text, {
 				mode,

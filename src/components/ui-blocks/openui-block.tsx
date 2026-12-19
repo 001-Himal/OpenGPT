@@ -164,37 +164,54 @@ type AccentTone = "sky" | "emerald" | "violet" | "amber" | "rose";
 
 const ACCENT_CARD_STYLES: Record<
 	AccentTone,
-	{ darkBorder: string; lightBorder: string; accentBar: string; hex: string }
+	{
+		darkBorder: string;
+		lightBorder: string;
+		darkBg: string;
+		lightBg: string;
+		accentBar: string;
+		hex: string;
+	}
 > = {
 	sky: {
-		darkBorder: "border-sky-400/20",
-		lightBorder: "border-sky-500/25",
-		accentBar: "from-sky-400/70 via-cyan-400/40 to-transparent",
-		hex: "oklch(0.68 0.17 235 / 1)",
+		darkBorder: "border-sky-300/20",
+		lightBorder: "border-sky-200/85",
+		darkBg: "bg-sky-300/[0.05]",
+		lightBg: "bg-sky-50/75",
+		accentBar: "from-sky-300/80 via-cyan-300/45 to-transparent",
+		hex: "oklch(0.68 0.16 235 / 1)",
 	},
 	emerald: {
-		darkBorder: "border-emerald-400/20",
-		lightBorder: "border-emerald-500/25",
-		accentBar: "from-emerald-400/70 via-teal-400/40 to-transparent",
-		hex: "oklch(0.68 0.17 160 / 1)",
+		darkBorder: "border-emerald-300/20",
+		lightBorder: "border-emerald-200/85",
+		darkBg: "bg-emerald-300/[0.05]",
+		lightBg: "bg-emerald-50/75",
+		accentBar: "from-emerald-300/80 via-teal-300/45 to-transparent",
+		hex: "oklch(0.68 0.16 160 / 1)",
 	},
 	violet: {
-		darkBorder: "border-violet-400/20",
-		lightBorder: "border-violet-500/25",
-		accentBar: "from-violet-400/70 via-fuchsia-400/40 to-transparent",
-		hex: "oklch(0.66 0.19 290 / 1)",
+		darkBorder: "border-violet-300/20",
+		lightBorder: "border-violet-200/85",
+		darkBg: "bg-violet-300/[0.05]",
+		lightBg: "bg-violet-50/75",
+		accentBar: "from-violet-300/80 via-fuchsia-300/45 to-transparent",
+		hex: "oklch(0.67 0.17 290 / 1)",
 	},
 	amber: {
-		darkBorder: "border-amber-400/20",
-		lightBorder: "border-amber-500/25",
-		accentBar: "from-amber-400/70 via-orange-400/40 to-transparent",
-		hex: "oklch(0.75 0.17 75 / 1)",
+		darkBorder: "border-amber-200/20",
+		lightBorder: "border-amber-200/85",
+		darkBg: "bg-amber-200/[0.055]",
+		lightBg: "bg-amber-50/80",
+		accentBar: "from-amber-300/80 via-orange-200/50 to-transparent",
+		hex: "oklch(0.76 0.15 78 / 1)",
 	},
 	rose: {
-		darkBorder: "border-rose-400/20",
-		lightBorder: "border-rose-500/25",
-		accentBar: "from-rose-400/70 via-pink-400/40 to-transparent",
-		hex: "oklch(0.66 0.19 15 / 1)",
+		darkBorder: "border-rose-300/20",
+		lightBorder: "border-rose-200/85",
+		darkBg: "bg-rose-300/[0.05]",
+		lightBg: "bg-rose-50/75",
+		accentBar: "from-rose-300/80 via-pink-300/45 to-transparent",
+		hex: "oklch(0.68 0.16 15 / 1)",
 	},
 };
 
@@ -233,7 +250,7 @@ export function parseOpenUIMeta(rawLang: string): {
 	if (explicitTone === "blue" || explicitTone === "sky") tone = "sky";
 	else if (explicitTone === "green" || explicitTone === "emerald") tone = "emerald";
 	else if (explicitTone === "purple" || explicitTone === "violet") tone = "violet";
-	else if (explicitTone === "orange" || explicitTone === "amber") tone = "amber";
+	else if (explicitTone === "orange" || explicitTone === "amber" || explicitTone === "cream" || explicitTone === "yellow") tone = "amber";
 	else if (explicitTone === "pink" || explicitTone === "rose") tone = "rose";
 	else if (/\b(?:BarChart|LineChart|AreaChart|PieChart|RadarChart|OverviewCardBlock)\b/.test(cleanLang)) {
 		tone = "sky";
@@ -319,32 +336,46 @@ export function OpenUIBlock({ lang, compact }: OpenUIBlockProps) {
 	);
 
 	const fallback = (
-		<pre className="my-3 overflow-x-auto rounded-xl border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
+		<pre className="my-3 max-w-full whitespace-pre-wrap break-words rounded-xl border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
 			{cleanLang}
 		</pre>
 	);
 
+	// If the OpenUI snippet already renders its own inner grid/cards, keep the outer host
+	// transparent with zero box/bg so cards float cleanly alongside surrounding prose.
+	const hasInnerCards =
+		/\b(?:SnippetCardBlock|OverviewCardBlock|ContextCardBlock|CompositeCardBlock|VisualCardBlock|SectionBlock)\b/.test(
+			cleanLang,
+		);
+
 	return (
 		<div
 			className={cn(
-				"openui-host openui-card-shell relative min-w-0 max-w-full overflow-hidden rounded-xl border p-2.5 sm:p-3 transition-colors",
+				"openui-host openui-card-shell relative min-w-0 max-w-full overflow-x-hidden transition-colors [overflow-wrap:anywhere]",
 				compact ? "my-0 h-full" : "my-2.5",
 				appIsDark ? "openui-host-dark" : "openui-host-light",
 				hostClass,
-				appIsDark
-					? isOled
-						? cn(accent.darkBorder, "bg-[#10141d] text-slate-100 shadow-lg shadow-black/60")
-						: cn(accent.darkBorder, "bg-[#161b26] text-slate-100 shadow-lg shadow-black/35")
-					: cn(accent.lightBorder, "bg-white text-slate-900 shadow-sm shadow-slate-900/5"),
+				hasInnerCards
+					? "bg-transparent p-0"
+					: cn(
+							"overflow-hidden rounded-xl border p-2.5 sm:p-3",
+							appIsDark
+								? isOled
+									? cn(accent.darkBorder, accent.darkBg, "text-slate-100")
+									: cn(accent.darkBorder, accent.darkBg, "text-slate-100")
+								: cn(accent.lightBorder, accent.lightBg, "text-slate-900"),
+						),
 			)}
 		>
-			<div
-				aria-hidden="true"
-				className={cn(
-					"pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r",
-					accent.accentBar,
-				)}
-			/>
+			{!hasInnerCards ? (
+				<div
+					aria-hidden="true"
+					className={cn(
+						"pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r",
+						accent.accentBar,
+					)}
+				/>
+			) : null}
 			<ThemeProvider
 				mode={openUiMode}
 				cssSelector={`.${hostClass}`}

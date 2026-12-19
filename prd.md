@@ -98,3 +98,12 @@ d:\OPENGPT\
 - All conversations, attachments, project files, Brain folders, and API keys reside locally under `%APPDATA%\himal-ai\`.
 - No raw `dangerouslySetInnerHTML` for LLM output — all content flows through `rehype-sanitize`, Zod `ContentBlockSchema`, and `@openuidev/react-lang`.
 - `fetch_webpage` blocks private/SSRF hosts; `run_code` executes inside an isolated `node:vm` sandbox; provider API keys are redacted from Renderer IPC.
+
+---
+
+## 5. GitHub Repository, Releases & Future-Agent Notes
+- **Public repo:** `https://github.com/001-Himal/OpenGPT` (`main`)
+- **Published release:** [`v0.1.0`](https://github.com/001-Himal/OpenGPT/releases/tag/v0.1.0) (`OpenGPT.Setup.0.1.0.exe`, ~154 MB, SHA-256 `bf1cab7425ae32c10176c67cd37d395767292e1b2e10b43936a1ab290d616460`)
+- **Tag-only releases:** Normal pushes to `main` trigger only `.github/workflows/ci.yml`. Only pushing a `v*` tag (e.g. `v0.2.0`) or `workflow_dispatch` triggers `.github/workflows/release.yml`.
+- **Fresh installs:** Use `npm install --legacy-peer-deps` (`@openuidev/react-headless@0.20.6` vs `zustand@5.1.0`). Keep `typescript` on `5.9.x` unless migrating intentionally.
+- **Canonical handoff context:** Start with [`AGENTS.md`](AGENTS.md) for commands, paths, `gh` CLI path, and non-regression invariants.

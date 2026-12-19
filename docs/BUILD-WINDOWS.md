@@ -80,7 +80,7 @@ All user data stays strictly on this Windows machine (existing `%APPDATA%\himal-
 
 ```powershell
 # Install dependencies
-npm install
+npm install --legacy-peer-deps
 
 # TypeScript strict check
 npx tsc --noEmit
@@ -102,11 +102,20 @@ npm start
 
 ---
 
-## 5. Packaging Windows `.exe` Installer
+## 5. Packaging Windows `.exe` Installer & GitHub Releases
 
 ```powershell
-# Build Vite + Electron and package NSIS Windows installer
-npm run package:win
+# Build Vite + Electron and package NSIS Windows installer locally
+npm run build
+npx electron-builder --win --publish never
 ```
 
 Output installer is emitted under `release/`.
+
+### Automated GitHub Actions (Public Repo: `https://github.com/001-Himal/OpenGPT`)
+- **CI (`.github/workflows/ci.yml`):** Runs on every push/PR to `main` (`npm install --legacy-peer-deps`, `npx tsc --noEmit`, `npm test`, `npm run build`). Does **not** cut a release.
+- **Release Windows Installer (`.github/workflows/release.yml`):** Runs **only** on `v*` tag push or manual `workflow_dispatch`. Builds with `--publish never`, excludes `*__uninstaller*`, and publishes the `.exe` via `gh release create` (or `gh release upload --clobber` if the release already exists).
+- **Published v0.1.0:** https://github.com/001-Himal/OpenGPT/releases/tag/v0.1.0 (`OpenGPT.Setup.0.1.0.exe`, SHA-256 `bf1cab7425ae32c10176c67cd37d395767292e1b2e10b43936a1ab290d616460`).
+- **Known maintenance notes:**
+  - Keep `typescript` on `5.9.x` unless doing an intentional major migration (Dependabot `typescript 7.0.2` PR fails CI).
+  - Non-blocking GitHub Actions annotation notes Node.js 20 deprecation for `actions/checkout@v4` and `actions/setup-node@v4` (safe to bump when merging Dependabot action updates).

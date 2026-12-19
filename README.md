@@ -51,12 +51,15 @@ A **local-only Windows 10/11 desktop application** built with **Electron 45 + Vi
 
 ## Quick Start (Windows 10/11)
 
+- **Prebuilt Windows installer (v0.1.0):** https://github.com/001-Himal/OpenGPT/releases/download/v0.1.0/OpenGPT.Setup.0.1.0.exe
+- **Releases & CI:** https://github.com/001-Himal/OpenGPT/releases · https://github.com/001-Himal/OpenGPT/actions
+
 ```powershell
-npm install
+npm install --legacy-peer-deps
 npx tsc --noEmit
 npm test
 npm run build
 npm start
 ```
 
-See [`docs/BUILD-WINDOWS.md`](docs/BUILD-WINDOWS.md) for dev mode (`npm run dev`), speech runtime paths, and `.exe` packaging (`npm run package:win`).
+See [`docs/BUILD-WINDOWS.md`](docs/BUILD-WINDOWS.md) for dev mode (`npm run dev`), speech runtime paths, GitHub Actions CI/release policy, and `.exe` packaging (`npm run package:win`).
